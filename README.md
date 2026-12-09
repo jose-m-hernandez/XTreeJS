@@ -5,11 +5,12 @@
 
 XTreeJS is a keyboard-first terminal file manager modelled on the classic DOS program XTree, built with Bun and TypeScript. It is for people who like single-key commands and a tree-plus-file-list screen. The screen is checked on macOS, and the tests also run on Linux.
 
-<p align="center">
-  <img src="docs/screenshot.png" alt="XTreeJS running in a terminal" width="720">
-</p>
-
 This project is also a family legacy: my father, Henry Hernandez, co-founded Executive Systems Inc., the company that built the original XTree. XTreeGold was fast, direct, and opinionated in the best way — a small program that made a whole filesystem feel visible and alive. XTreeJS is a port and love letter, built for the joy of software and programming as much as for daily use.
+
+<p align="center">
+  <img src="docs/xtreejs-screen.png" alt="XTreeJS in a terminal: the directory tree on the left, the file list on the right, and the key hints along the bottom" width="640"><br>
+  <em>XTreeJS: tree on the left, files on the right, one key per command.</em>
+</p>
 
 <p align="center">
   <img src="https://upload.wikimedia.org/wikipedia/en/thumb/4/4c/Xtreegold-3.0.png/330px-Xtreegold-3.0.png" alt="XTreeGold 3.0 screenshot" width="360"><br>
