@@ -126,7 +126,7 @@ function stampDirs(root: string, when: Date): void {
 function addedPaths(dir: string, fresh: string, prefix = ''): string[] {
   const added: string[] = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === '.DS_Store') continue; // Finder writes these on its own
+    if (entry.name === '.DS_Store' && entry.isFile()) continue; // Finder writes these on its own
     const rel = path.join(prefix, entry.name);
     const twin = path.join(fresh, entry.name);
     const twinStat = fs.lstatSync(twin, { throwIfNoEntry: false });

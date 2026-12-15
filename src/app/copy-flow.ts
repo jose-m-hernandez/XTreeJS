@@ -46,5 +46,5 @@ export async function copyAskingFirst(
   if (!first.conflicts) return first;
   // Nothing was copied yet: ask before replacing anything.
   if (!(await ask(await replaceQuestion(first.conflicts, destDir)))) return null;
-  return copyFiles(sources, destDir, { replace: first.conflicts });
+  return copyFiles(sources, destDir, { replace: [...first.conflicts, ...(first.inside ?? [])] });
 }

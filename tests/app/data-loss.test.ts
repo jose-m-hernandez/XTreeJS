@@ -104,10 +104,15 @@ describe('an item that appears after the copy or move has started', () => {
   // Runs `write` for dst/y as soon as the first item is in place.
   function appearsAfterFirst() {
     const rename = fs.rename;
-    return spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-      await rename(from, to);
+    const link = fs.link;
+    const appear = async (to: unknown) => {
       if (String(to).endsWith(`${path.sep}x`)) await write('dst/y', 'someone else wrote this');
-    });
+    };
+    const spies = [
+      spyOn(fs, 'rename').mockImplementation(async (from, to) => { await rename(from, to); await appear(to); }),
+      spyOn(fs, 'link').mockImplementation(async (from, to) => { await link(from, to); await appear(to); }),
+    ];
+    return { mockRestore: () => spies.forEach((spy) => spy.mockRestore()) };
   }
 
   for (const [verb, run] of [['copy', copyFiles], ['move', moveFiles]] as const) {
@@ -369,6 +374,229 @@ describe('a merge source with entries that are not copied', () => {
   });
 });
 
+describe('a junk name on something that is not a regular file', () => {
+  async function fixture(): Promise<void> {
+    await write('a/f', 'same');
+    await write('b/f', 'same');
+    await write('a/._work/document', 'only here');
+    await fs.symlink(at('nowhere'), at('a/._link'));
+  }
+
+  test('compare does not call the folder safe to discard', async () => {
+    await fixture();
+    const { code, out } = await dedupe('compare', at('a'), at('b'));
+    expect(code).not.toBe(0);
+    expect(out).not.toContain('safe to discard');
+    expect(out).toContain(path.join('._work', 'document'));
+    expect(out).toContain('._link');
+  });
+
+  test('merge copies the directory, lists the link and exits non-zero', async () => {
+    await fixture();
+    const { code, out } = await dedupe('merge', at('merged'), at('a'), at('b'));
+    expect(code).not.toBe(0);
+    expect(out).toContain('Not merged');
+    expect(out).toContain(at('a/._link'));
+    expect(await read('merged/._work/document')).toBe('only here');
+  });
+});
+
+describe('a symlink inside the merge destination', () => {
+  for (const [where, target] of [['a source', 'b/held'], ['another folder', 'elsewhere']] as const) {
+    test(`pointing into ${where} is not written through`, async () => {
+      await write('a/sub/deep/new', 'from a');
+      await write('b/held/old', 'from b');
+      await fs.mkdir(at(target), { recursive: true });
+      const before = await fs.readdir(at(target));
+      await fs.mkdir(at('merged'));
+      await fs.symlink(at(target), at('merged/sub'));
+      const { code, out } = await dedupe('merge', at('merged'), at('a'), at('b'));
+      expect(code).not.toBe(0);
+      expect(out).toContain(at('merged/sub'));
+      expect(out).toContain('symlink');
+      expect(await fs.readdir(at(target))).toEqual(before);
+    });
+  }
+
+  test('standing where a file would go is kept, and its target is not created', async () => {
+    await write('a/f', 'from a');
+    await write('b/g', 'from b');
+    await fs.mkdir(at('merged'));
+    await fs.symlink(at('b/planted'), at('merged/f'));
+    const { code } = await dedupe('merge', at('merged'), at('a'), at('b'));
+    expect(code).not.toBe(0);
+    expect(await fs.readdir(at('b'))).toEqual(['g']);
+  });
+});
+
+describe('directories in a merge', () => {
+  test('empty ones are copied', async () => {
+    await write('a/f', 'one');
+    await fs.mkdir(at('a/empty'));
+    await fs.mkdir(at('a/deep/er'), { recursive: true });
+    await write('b/only-junk/.DS_Store', 'finder');
+    const { code } = await dedupe('merge', at('merged'), at('a'), at('b'));
+    expect(code).toBe(0);
+    for (const dir of ['empty', 'deep/er', 'only-junk']) {
+      expect((await fs.lstat(at(`merged/${dir}`))).isDirectory()).toBe(true);
+    }
+  });
+
+  test('one that cannot be made is listed and the exit is non-zero', async () => {
+    await write('a/name', 'a file');
+    await fs.mkdir(at('b/name'), { recursive: true });
+    const { code, out } = await dedupe('merge', at('merged'), at('a'), at('b'));
+    expect(code).not.toBe(0);
+    expect(out).toContain('name');
+    expect(await read('merged/name')).toBe('a file');
+  });
+
+  test('an empty one is not made through a destination symlink', async () => {
+    await fs.mkdir(at('a/sub/empty'), { recursive: true });
+    await write('b/held/old', 'from b');
+    await fs.mkdir(at('merged'));
+    await fs.symlink(at('b/held'), at('merged/sub'));
+    const { code, out } = await dedupe('merge', at('merged'), at('a'), at('b'));
+    expect(code).not.toBe(0);
+    expect(out).toContain('symlink');
+    expect(await fs.readdir(at('b/held'))).toEqual(['old']);
+  });
+});
+
+describe('a file that appears inside a confirmed folder', () => {
+  async function fixture(): Promise<void> {
+    await write('src/box/sub/item', 'new item');
+    await write('src/box/other', 'new other');
+    await write('dst/box/other', 'old other');
+  }
+
+  for (const rsync of tools) {
+    test(`while the question is open is kept (rsync: ${rsync})`, async () => {
+      useRsync(rsync);
+      await fixture();
+      const result = await copyAskingFirst([at('src/box')], at('dst'), async () => {
+        await write('dst/box/sub/item', 'someone else wrote this');
+        return true;
+      });
+      expect(result?.success).toBe(false);
+      expect(result?.error).toContain('item');
+      expect(result?.error).toContain('Nothing was copied');
+      expect(await read('dst/box/sub/item')).toBe('someone else wrote this');
+      expect(await read('dst/box/other')).toBe('old other');
+    });
+
+    test(`after the copy has started is kept (rsync: ${rsync})`, async () => {
+      useRsync(rsync);
+      await write('src/first', 'new first');
+      await fixture();
+      // dst/box/sub/item appears on the third look at dst/box/other: the
+      // question, the check before writing, then the write itself.
+      const lstat = fs.lstat;
+      let looks = 0;
+      const spy = spyOn(fs, 'lstat').mockImplementation((async (p: any, o: any) => {
+        if (String(p) === at('dst/box/other') && ++looks === 3) await write('dst/box/sub/item', 'someone else wrote this');
+        return lstat(p, o);
+      }) as typeof fs.lstat);
+      try {
+        const result = await copyAskingFirst([at('src/first'), at('src/box')], at('dst'), async () => true);
+        expect(result?.success).toBe(false);
+        expect(result?.error).toContain('item');
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await read('dst/first')).toBe('new first');
+      expect(await read('dst/box/sub/item')).toBe('someone else wrote this');
+    });
+
+    test(`files that were there when asked are still replaced (rsync: ${rsync})`, async () => {
+      useRsync(rsync);
+      await fixture();
+      await write('dst/box/sub/item', 'old item');
+      await write('dst/box/keep', 'untouched');
+      const when = new Date('2010-01-01T00:00:00Z');
+      await fs.utimes(at('src/box/other'), when, when);
+      const result = await copyAskingFirst([at('src/box')], at('dst'), async () => true);
+      expect(result?.success).toBe(true);
+      expect(await read('dst/box/sub/item')).toBe('new item');
+      expect(await read('dst/box/other')).toBe('new other');
+      expect(await read('dst/box/keep')).toBe('untouched');
+      expect((await fs.stat(at('dst/box/other'))).mtime.getTime()).toBe(when.getTime());
+    });
+
+    test(`merging adds a read-only subfolder with its files (rsync: ${rsync})`, async () => {
+      useRsync(rsync);
+      await fixture();
+      await fs.chmod(at('src/box/sub'), 0o555);
+      try {
+        const result = await copyAskingFirst([at('src/box')], at('dst'), async () => true);
+        expect(result?.success).toBe(true);
+        expect(await read('dst/box/sub/item')).toBe('new item');
+        expect((await fs.stat(at('dst/box/sub'))).mode & 0o777).toBe(0o555);
+      } finally {
+        await fs.chmod(at('src/box/sub'), 0o755);
+        await fs.chmod(at('dst/box/sub'), 0o755).catch(() => {});
+      }
+    });
+  }
+});
+
+describe('a name taken between the last look and the write', () => {
+  for (const rsync of tools) {
+    test(`is kept (rsync: ${rsync})`, async () => {
+      useRsync(rsync);
+      await write('src/box/item', 'new item');
+      await fs.mkdir(at('dst/box'));
+      const link = fs.link;
+      const spy = spyOn(fs, 'link').mockImplementation(async (from, to) => {
+        await write('dst/box/item', 'someone else wrote this');
+        return link(from, to);
+      });
+      try {
+        const result = await copyAskingFirst([at('src/box')], at('dst'), async () => true);
+        expect(result?.success).toBe(false);
+        expect(result?.error).toContain('item');
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await read('dst/box/item')).toBe('someone else wrote this');
+      expect(await fs.readdir(at('dst/box'))).toEqual(['item']);
+    });
+  }
+
+  for (const taken of [false, true]) {
+    test(`on a disk without hard links the file is still ${taken ? 'kept' : 'copied'}`, async () => {
+      await write('src/box/item', 'new item');
+      await fs.mkdir(at('dst/box'));
+      const spy = spyOn(fs, 'link').mockImplementation(async () => {
+        if (taken) await write('dst/box/item', 'someone else wrote this');
+        throw Object.assign(new Error('no hard links here'), { code: 'ENOTSUP' });
+      });
+      try {
+        const result = await copyAskingFirst([at('src/box')], at('dst'), async () => true);
+        expect(result?.success).toBe(!taken);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await read('dst/box/item')).toBe(taken ? 'someone else wrote this' : 'new item');
+      expect(await fs.readdir(at('dst/box'))).toEqual(['item']);
+    });
+  }
+});
+
+describe('merging a folder that holds a special file', () => {
+  for (const rsync of tools) {
+    test(`is refused, not skipped or hung on (rsync: ${rsync})`, async () => {
+      useRsync(rsync);
+      await fs.mkdir(at('src/box'), { recursive: true });
+      await fs.mkdir(at('dst/box'));
+      expect(Bun.spawnSync(['mkfifo', at('src/box/pipe')]).exitCode).toBe(0);
+      const result = await copyAskingFirst([at('src/box')], at('dst'), async () => true);
+      expect(result?.success).toBe(false);
+      expect(result?.error).toContain('pipe is not a file, folder or link');
+    });
+  }
+});
+
 describe('rebuilding the demo tree', () => {
   test('refuses, and keeps them, when files were added', async () => {
     const { game } = buildDemo(at('demo'));
@@ -380,6 +608,16 @@ describe('rebuilding the demo tree', () => {
     expect(await fs.readFile(path.join(game, 'notes.md'), 'utf-8')).toBe('also mine');
     expect((await fs.stat(at('demo/my-folder'))).isDirectory()).toBe(true);
   });
+
+  for (const kind of ['directory', 'symlink'] as const) {
+    test(`refuses a ${kind} named .DS_Store and keeps it`, async () => {
+      buildDemo(at('demo'));
+      if (kind === 'directory') await write('demo/.DS_Store/extra', 'mine');
+      else await fs.symlink(at('nowhere'), at('demo/.DS_Store'));
+      expect(() => buildDemo(at('demo'))).toThrow(/\.DS_Store/);
+      expect((await fs.lstat(at('demo/.DS_Store'))).isFile()).toBe(false);
+    });
+  }
 
   test('still rebuilds an untouched demo, Finder files aside', async () => {
     const { game } = buildDemo(at('demo'));

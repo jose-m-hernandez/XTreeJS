@@ -35,20 +35,28 @@ export async function hashFile(filePath: string): Promise<string> {
 export interface FileManifest extends Map<string, string> {
   /** symlinks and special files found in the tree and not read */
   skipped: string[];
+  /** every directory under the root, so a merge can keep the empty ones */
+  directories: string[];
 }
 
 export async function scanTree(
   root: string,
   isJunk: JunkPredicate = isJunkFile
 ): Promise<FileManifest> {
-  const manifest: FileManifest = Object.assign(new Map<string, string>(), { skipped: [] as string[] });
+  const manifest: FileManifest = Object.assign(new Map<string, string>(), {
+    skipped: [] as string[],
+    directories: [] as string[],
+  });
 
   async function walk(dir: string): Promise<void> {
     const entries = await fs.readdir(dir, { withFileTypes: true });
     for (const entry of entries) {
-      if (isJunk(entry.name)) continue;
+      // Only a regular file is noise. A directory or symlink with a junk name
+      // can hold or point to real content.
+      if (entry.isFile() && isJunk(entry.name)) continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
+        manifest.directories.push(path.relative(root, full));
         await walk(full);
       } else if (entry.isFile()) {
         const rel = path.relative(root, full);
@@ -200,6 +208,8 @@ export interface MergeAction {
 
 export interface MergePlan {
   actions: MergeAction[];
+  /** every directory in any source, relative to it; made even when empty */
+  directories: string[];
   totalUniquePaths: number;
   duplicateCopiesSkipped: number;
   conflicts: Array<{ relPath: string; sources: string[] }>;
@@ -263,6 +273,7 @@ export async function planMerge(
 
   return {
     actions,
+    directories: [...new Set(sourceRoots.flatMap((root) => manifests.get(root)!.directories))].sort(),
     totalUniquePaths: allRels.size,
     duplicateCopiesSkipped,
     conflicts,
@@ -277,6 +288,27 @@ export interface MergeExecutionResult {
   errors: string[];
 }
 
+// The first symlink on the way from `destRoot` down to `rel`, or null. Writing
+// past one lands wherever it points, which can be inside a source.
+async function linkOnTheWay(destRoot: string, rel: string): Promise<string | null> {
+  let at = destRoot;
+  for (const part of rel.split(path.sep)) {
+    at = path.join(at, part);
+    try {
+      if ((await fs.lstat(at)).isSymbolicLink()) return at;
+    } catch (err: any) {
+      if (err.code === 'ENOENT') return null;
+      throw err;
+    }
+  }
+  return null;
+}
+
+async function refuseLinkOnTheWay(destRoot: string, rel: string): Promise<void> {
+  const link = await linkOnTheWay(destRoot, rel);
+  if (link) throw new Error(`${link} is a symlink in the destination; nothing was written there`);
+}
+
 export async function executeMergePlan(
   plan: MergePlan,
   destRoot: string
@@ -288,6 +320,7 @@ export async function executeMergePlan(
     const src = path.join(action.sourceRoot, action.relPath);
     const dest = path.join(destRoot, action.destRelPath);
     try {
+      await refuseLinkOnTheWay(destRoot, action.destRelPath);
       await fs.mkdir(path.dirname(dest), { recursive: true });
       // Never replace a file already in the destination: a merge into a
       // non-empty directory reports the clash instead of losing that file.
@@ -299,6 +332,15 @@ export async function executeMergePlan(
       copied++;
     } catch (err: any) {
       errors.push(`${action.relPath}: ${err.message}`);
+    }
+  }
+
+  for (const rel of plan.directories) {
+    try {
+      await refuseLinkOnTheWay(destRoot, rel);
+      await fs.mkdir(path.join(destRoot, rel), { recursive: true });
+    } catch (err: any) {
+      errors.push(`${rel}: ${err.message}`);
     }
   }
 

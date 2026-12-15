@@ -13,7 +13,10 @@ export interface OperationResult {
 export interface CopyOptions {
   /** Replace items that already exist at the destination. Off by default. */
   overwrite?: boolean;
-  /** Replace only these destination paths: the ones the user was asked about. */
+  /**
+   * Replace only these destination paths: the `conflicts` and `inside` of an
+   * earlier refused copy, which the user was asked about.
+   */
   replace?: string[];
 }
 
@@ -23,6 +26,8 @@ export interface CopyResult extends OperationResult {
    * exist. Nothing was copied; retry with `{ overwrite: true }` to replace them.
    */
   conflicts?: string[];
+  /** With `conflicts`: what is already inside those folders and would be replaced. */
+  inside?: string[];
 }
 
 /**
@@ -79,15 +84,33 @@ async function realPathOrResolved(p: string): Promise<string> {
   }
 }
 
-/** lstat-based existence: a dangling symlink counts as existing. */
-async function pathExists(p: string): Promise<boolean> {
+/** lstat, or null when nothing is there. A dangling symlink is something. */
+async function lstatOrNull(p: string) {
   try {
-    await fs.lstat(p);
-    return true;
+    return await fs.lstat(p);
   } catch (err: any) {
-    if (err?.code === 'ENOENT') return false;
+    if (err?.code === 'ENOENT') return null;
     throw err;
   }
+}
+
+async function pathExists(p: string): Promise<boolean> {
+  return (await lstatOrNull(p)) !== null;
+}
+
+/**
+ * The destination paths that copying `src` to `dest` would replace. A folder
+ * that both sides have is merged into, so only what is inside it counts.
+ */
+async function wouldReplace(src: string, dest: string): Promise<string[]> {
+  const destStat = await lstatOrNull(dest);
+  if (!destStat) return [];
+  if (!destStat.isDirectory() || !(await fs.lstat(src)).isDirectory()) return [dest];
+  const found: string[] = [];
+  for (const name of await fs.readdir(src)) {
+    found.push(...(await wouldReplace(path.join(src, name), path.join(dest, name))));
+  }
+  return found;
 }
 
 export async function copyFiles(
@@ -106,14 +129,27 @@ export async function copyFiles(
     }
     const approved = new Set(options.replace);
     const mayReplace = (p: string) => options.overwrite === true || approved.has(p);
-    const refused = check.conflicts.filter((c) => !mayReplace(c));
+    const existing: string[] = [];
+    if (!options.overwrite) {
+      for (const src of sources) {
+        existing.push(...(await wouldReplace(src, path.join(destination, path.basename(src)))));
+      }
+    }
+    const refused = [...new Set([...check.conflicts, ...existing])].filter((c) => !mayReplace(c));
     if (refused.length > 0) {
+      if (options.replace) {
+        const names = refused.map((c) => path.relative(destination, c)).join(', ');
+        return {
+          success: false,
+          error: `${names} appeared in ${destination} after you were asked. Nothing was copied; copy again to be asked about it.`,
+          conflicts: refused,
+        };
+      }
       return {
         success: false,
-        error: options.replace
-          ? `${refused.map((c) => path.basename(c)).join(', ')} appeared in ${destination} after you were asked. Nothing was copied; copy again to be asked about it.`
-          : `${refused.length} item(s) already exist in ${destination}`,
-        conflicts: refused,
+        error: `${check.conflicts.length} item(s) already exist in ${destination}`,
+        conflicts: check.conflicts,
+        inside: existing.filter((p) => !check.conflicts.includes(p)),
       };
     }
 
@@ -123,16 +159,20 @@ export async function copyFiles(
     for (const src of sources) {
       // Look again right before writing: the preflight can be out of date.
       const destPath = path.join(destination, path.basename(src));
-      if (!mayReplace(destPath) && (await pathExists(destPath))) {
+      const destStat = await lstatOrNull(destPath);
+      if (destStat && !mayReplace(destPath)) {
         return { success: false, error: `${destPath} appeared during the copy; it was not replaced` };
       }
-      if (tools?.rsync) {
+      // A yes to merging into a folder covers only what was in it when asked.
+      // rsync can't be held to that, so the built-in copy does those merges.
+      const limitedMerge = destStat?.isDirectory() === true && !options.overwrite;
+      if (tools?.rsync && !limitedMerge) {
         const result = await $`${toolCommand('rsync')} -a --ignore-times ${src} ${destination}/`.quiet().nothrow();
         if (result.exitCode !== 0) {
           return { success: false, error: `rsync failed for ${src}` };
         }
       } else {
-        const error = await copyEntryNoFollow(src, destPath);
+        const error = await copyEntryNoFollow(src, destPath, mayReplace);
         if (error) return { success: false, error };
       }
     }
@@ -151,15 +191,22 @@ export async function copyFiles(
  * the destination. A file is written beside `dest` and renamed over it, so a
  * hard link at `dest` is replaced without changing the file's other links.
  * A directory is never replaced by a file or the other way
- * round; that returns an error instead. Returns an error message, or null.
+ * round; that returns an error instead. Anything already there that
+ * `mayReplace` does not allow is kept, and is an error too. Returns an error
+ * message, or null.
  */
-async function copyEntryNoFollow(src: string, dest: string): Promise<string | null> {
+async function copyEntryNoFollow(
+  src: string,
+  dest: string,
+  mayReplace: (p: string) => boolean
+): Promise<string | null> {
   const srcStat = await fs.lstat(src);
-  const destStat = await fs.lstat(dest).catch((err: any) => {
-    if (err?.code === 'ENOENT') return null;
-    throw err;
-  });
+  const destStat = await lstatOrNull(dest);
+  const merging = srcStat.isDirectory() && destStat?.isDirectory() === true;
 
+  if (destStat && !merging && !mayReplace(dest)) {
+    return `${dest} appeared after you were asked; it was not replaced`;
+  }
   if (destStat?.isSymbolicLink()) {
     await fs.unlink(dest);
   } else if (destStat && destStat.isDirectory() !== srcStat.isDirectory()) {
@@ -169,25 +216,48 @@ async function copyEntryNoFollow(src: string, dest: string): Promise<string | nu
   }
 
   if (srcStat.isDirectory()) {
-    if (!destStat || destStat.isSymbolicLink()) await fs.mkdir(dest, { mode: srcStat.mode & 0o7777 });
+    const mode = srcStat.mode & 0o7777;
+    const made = !destStat || destStat.isSymbolicLink();
+    // Owner-writable while it is filled; a read-only folder gets its mode after.
+    if (made) await fs.mkdir(dest, { mode: mode | 0o700 });
     for (const name of await fs.readdir(src)) {
-      const error = await copyEntryNoFollow(path.join(src, name), path.join(dest, name));
+      const error = await copyEntryNoFollow(path.join(src, name), path.join(dest, name), mayReplace);
       if (error) return error;
     }
+    if (made && (mode & 0o700) !== 0o700) await fs.chmod(dest, mode);
   } else if (srcStat.isSymbolicLink()) {
     await fs.symlink(await fs.readlink(src), dest);
+  } else if (!srcStat.isFile()) {
+    return `${src} is not a file, folder or link; it was not copied`;
   } else {
     const part = path.join(path.dirname(dest), `.xtree-copy-${randomUUID()}`);
     try {
       await fs.copyFile(src, part, fsConstants.COPYFILE_EXCL);
+      await fs.utimes(part, srcStat.atime, srcStat.mtime);
       await fs.chmod(part, srcStat.mode & 0o7777);
-      await fs.rename(part, dest);
+      if (destStat || mayReplace(dest)) await fs.rename(part, dest);
+      else await publishNew(part, dest);
     } catch (err) {
       await fs.unlink(part).catch(() => {});
       throw err;
     }
   }
   return null;
+}
+
+/**
+ * Gives `part` the name `dest` only if nothing has it: link() refuses a taken
+ * name, where rename() would replace it.
+ */
+async function publishNew(part: string, dest: string): Promise<void> {
+  try {
+    await fs.link(part, dest);
+  } catch (err: any) {
+    if (err?.code === 'EEXIST') throw new Error(`${dest} appeared during the copy; it was not replaced`);
+    // A disk without hard links: an exclusive copy refuses a taken name too.
+    await fs.copyFile(part, dest, fsConstants.COPYFILE_EXCL);
+  }
+  await fs.unlink(part);
 }
 
 export async function moveFiles(

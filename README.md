@@ -45,7 +45,7 @@ This project is also personal. My father, Henry Hernandez, co-founded Executive 
   <img src="docs/screen-viewer.svg" alt="The viewer showing garden.ts with line numbers, and the viewer's key hints along the bottom" width="820">
 </p>
 
-**Find out whether an old copy is safe to delete.** `xtree dedupe compare` hashes two trees and tells you whether the first is a redundant subset of the second, ignoring `.DS_Store`, `._*` and `Thumbs.db` noise. On the demo's two backups:
+**Find out whether an old copy is safe to delete.** `xtree dedupe compare` hashes two trees and tells you whether the first is a redundant subset of the second, ignoring `.DS_Store`, `._*` and `Thumbs.db` noise files (a folder or symlink with such a name is not ignored). On the demo's two backups:
 
 ```text
 $ xtree dedupe compare pixel-garden-2025-06 pixel-garden-2025-09
@@ -59,14 +59,14 @@ pixel-garden-2025-06  vs  pixel-garden-2025-09
 pixel-garden-2025-06 is a redundant subset of pixel-garden-2025-09 -- safe to discard pixel-garden-2025-06.
 ```
 
-It exits 0 when the first tree is safe to discard and 1 when it is not, so it works in scripts. Symlinks and special files are not compared, so a first tree that holds any is listed with them and never called safe. Two folders that are the same one (also through a symlink), or where one holds the other, are refused with status 2. `xtree dedupe merge <dest> <src> <src>...` merges trees, keeping one copy of each identical file and every version of a file that differs; it refuses overlapping folders the same way, and lists any symlinks and special files it did not copy and exits 1. In the app, `Ctrl+D` on a directory runs the same comparison, read-only.
+It exits 0 when the first tree is safe to discard and 1 when it is not, so it works in scripts. Symlinks and special files are not compared, so a first tree that holds any is listed with them and never called safe. Two folders that are the same one (also through a symlink), or where one holds the other, are refused with status 2. `xtree dedupe merge <dest> <src> <src>...` merges trees, keeping one copy of each identical file and every version of a file that differs; it refuses overlapping folders the same way, copies empty folders, and lists any symlinks and special files it did not copy and exits 1. It never writes through a symlink already in the destination: it lists that and exits 1. In the app, `Ctrl+D` on a directory runs the same comparison, read-only.
 
 ## Safe by default
 
 A file manager earns trust by never surprising you. These hold everywhere, and each one has tests:
 
 - **Delete and prune use your system trash.** With no `trash` command installed they refuse to run; there is no fallback to a permanent delete. Prune asks twice.
-- **Nothing is silently replaced.** Copy asks before replacing anything at the destination, and says when a folder of the same name will be merged into rather than replaced. A yes covers only what was there when it asked. Copy and move refuse two items whose names differ only in letter case. Move, rename and pattern rename refuse to land on a name that exists, and a pattern rename that would give two files the same name renames neither. `dedupe merge` never overwrites a file already in the destination.
+- **Nothing is silently replaced.** Copy asks before replacing anything at the destination, and says when a folder of the same name will be merged into rather than replaced. A yes covers only what was there when it asked, including what was inside a folder to be merged. Copy and move refuse two items whose names differ only in letter case. Move, rename and pattern rename refuse to land on a name that exists, and a pattern rename that would give two files the same name renames neither. `dedupe merge` never overwrites a file already in the destination.
 - **Names are data.** A file called `{bold}x.txt` is shown as exactly that, never read as screen markup.
 
 ## Keys

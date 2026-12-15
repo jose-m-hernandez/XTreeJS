@@ -49,6 +49,11 @@ The format is based on Keep a Changelog and follows semantic versioning.
 - The copy question said "Replace them?" even when a same-named folder would be merged and keep its other files; it now says so.
 - Pattern rename could rename two files to the same name, losing one, could replace existing files, and accepted names with `/`. It now plans every name first and skips each of those with a reason.
 - `dedupe merge` could overwrite a file already in the destination; it now copies with no-overwrite.
+- A yes to merging into a folder also replaced files that appeared inside it afterwards. It now covers only the files that were there when asked. Such merges use the built-in copy, not `rsync`, and are refused if the folder holds a FIFO or another special file.
+- `dedupe compare` and `merge` ignored a directory or symlink whose name looked like noise (`._work`, `._link`), so a folder holding one could be called safe to discard. Only regular files are ignored now.
+- `dedupe merge` wrote through a symlink in the destination, which could put files inside a source. It now lists it, writes nothing there and exits 1.
+- `dedupe merge` dropped empty directories. It now copies them.
+- Rebuilding the demo tree deleted a directory or symlink named `.DS_Store` along with its contents. Only a `.DS_Store` file is passed over now.
 - The file list hid dotfiles, gitignored files and symlinks whenever `fd` was installed.
 - In the file list, names and the `<DIR>` marker were padded by length including color markup, so the size and date columns did not line up.
 - `bat` warnings were written over the screen.

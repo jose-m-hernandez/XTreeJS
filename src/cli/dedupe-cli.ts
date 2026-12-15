@@ -15,8 +15,8 @@ import {
 
 const USAGE = `Usage:
   xtree dedupe compare <dirA> <dirB>
-      Compare two directory trees by content hash (ignoring .DS_Store,
-      AppleDouble ._* files, and thumbs.db). Reports paths unique to each
+      Compare two directory trees by content hash (ignoring regular files
+      named .DS_Store, ._* (AppleDouble) or thumbs.db). Reports paths unique to each
       side and any path present in both with conflicting content. Symlinks
       and special files are not compared. Exits with status 1 if dirA is NOT
       a redundant subset of dirB, or holds any of those, and 0 otherwise.
@@ -28,8 +28,10 @@ const USAGE = `Usage:
       file whose content is identical everywhere it appears. A path with
       different content across sources is never silently resolved -- every
       version is written to <destDir> with a "(CONFLICT-<source>)" suffix
-      for manual review. Sources are left untouched. Symlinks and special
-      files are not copied: they are listed and the exit status is 1. No two
+      for manual review. Sources are left untouched. Empty directories are
+      copied. Symlinks and special files are not: they are listed and the
+      exit status is 1. Nothing is written through a symlink already in
+      <destDir>; that is listed too, with status 1. No two
       of the folders given may be the same or hold one another (status 2).`;
 
 async function runCompare(args: string[]): Promise<number> {
