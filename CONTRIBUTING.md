@@ -5,7 +5,10 @@
 ```bash
 bun install
 bun test
+bun run typecheck
 ```
+
+`bun run demo` builds an invented project tree in `/tmp/xtreejs-demo` to try changes on, and `bun run screenshots` re-renders the README screenshots from it. Regenerate them when a change alters what the screen looks like.
 
 ## Workflow
 
@@ -13,7 +16,7 @@ bun test
 1. Create a branch from `main`.
 2. Keep changes scoped to one concern.
 3. Add or update tests for behavior changes.
-4. Run `bun test` before opening a PR.
+4. Run `bun test` and `bun run typecheck` before opening a PR.
 
 ## Pull Request Expectations
 

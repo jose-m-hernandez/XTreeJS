@@ -1,78 +1,61 @@
 # AGENTS.md
 
-This file provides guidance to Claude Code, Codex and other agents when working with code in this repository.
+Guidance for Claude Code, Codex and other coding agents working in this repository. `CLAUDE.md` imports this file. Humans should start with [README.md](README.md).
 
-## Project Overview
+## What this is
 
-XTreeJS is a modern revival of the classic DOS-era XTree file manager (1985–1995), built with **Bun + TypeScript** using **blessed/neo-blessed** for the terminal UI. It combines nostalgic single-key-driven UX with modern developer features like syntax highlighting and safe file operations.
+XTreeJS is a terminal file manager in the style of the DOS-era XTree: a directory tree on the left, files on the right, single-key commands. Bun + TypeScript, with [neo-blessed](https://github.com/embarklabs/neo-blessed) as the only runtime dependency.
 
-## Tech Stack
-
-- **Runtime:** Bun (not Node)
-- **Language:** TypeScript
-- **TUI Framework:** blessed / neo-blessed
-- **External CLI tools:** `fd` (listing), `bat` (syntax-highlighted viewing), `rsync` (copy/move), `trash` (safe delete), `dust`/`duf` (disk stats), `chafa` (image preview) — each has a native `fs`/`child_process` fallback except `trash`
-
-## Build & Run Commands
+## Commands
 
 ```bash
-bun install          # install dependencies
-bun run start        # launch XTreeJS (src/index.ts)
-bun test             # run test suite
-bun run <script>     # run any package.json script
+bun install             # dependencies
+bun run start [dir]     # launch (same as bun run src/index.ts)
+bun test                # full suite; must pass before any commit
+bun run typecheck       # tsc --noEmit; must be clean
+bun run demo            # build the invented demo tree in /tmp/xtreejs-demo
+bun run screenshots     # re-render docs/screen-*.svg from the demo
+bun run release:check vX.Y.Z   # release gate, see CONTRIBUTING.md
 ```
 
-## Architecture
+`src/index.ts` is the binary (`xtree`). `xtree --help` shows the command-line forms, including `xtree dedupe compare|merge`.
 
-The app follows a shell-heavy approach — it delegates filesystem operations to fast external CLI tools rather than reimplementing them in JS.
+## Where things are
 
-**Core layers:**
-- **TUI layer** — blessed/neo-blessed widgets, layout, keybindings, colors (DOS-era palette)
-- **Command dispatcher** — single-key handler with mode awareness (normal mode vs viewer mode)
-- **App state** — current path, tagged files, sort order, filespec filter, selection position, viewer state
-- **Filesystem layer** — spawns external tools (fd, bat, rsync, trash, dust/duf, chafa)
-- **Cache** — directory listings, file sizes, mtimes, tagged paths
+Full map and reasoning: [ARCHITECTURE.md](ARCHITECTURE.md). The short version:
 
-See `ARCHITECTURE.md` for the rationale behind these choices (why an off-the-shelf TUI framework, why shell out instead of reimplementing in TypeScript, and the deliberate exception for delete/prune safety).
+| You want to | Look in |
+|---|---|
+| Add or change a key binding | `src/tui/keymap.ts` (the table), `src/app/commands.ts` (the action), `src/tui/help-pane.ts` (the help text), `tests/tui/key-parity.test.ts` |
+| Change what a command does | `src/app/commands.ts` |
+| Change how the screen is drawn | `src/app/app.ts` (`refreshUI`) and the pane in `src/tui/` |
+| Add a modal (dialog, overlay) | push a layer on `src/tui/key-router.ts`; see `prompt.ts` or `dedupe-pane.ts` |
+| Change the viewer | logic in `src/tui/viewer-model.ts` (no blessed), drawing in `viewer-renderer.ts`, keys in `viewer-pane.ts` |
+| Touch the filesystem | `src/fs/`; optional tools go through `detect-tools.ts` and `toolCommand()` |
+| Change command-line parsing | `src/cli/args.ts` |
 
-**Two primary modes:**
-1. **Normal mode** — two-pane layout (tree left, file list right) with navigation, tagging, and file actions
-2. **Viewer mode** — syntax-highlighted file viewing via bat, with search, hex toggle, and scroll
+## Rules that are easy to break
 
-## Design Principles
+- **Only `key-router.ts` listens for keys.** Never call `screen.key(...)` or `screen.on('keypress')` elsewhere; a second listener brings back "one key did two things" bugs.
+- **Escape anything from the filesystem before it reaches a widget.** File names and content may contain blessed tag syntax (`{bold}`).
+- **Delete and prune go through `trash` only.** Never add an `rm` fallback.
+- **Never overwrite silently.** Copy reports conflicts and the caller asks; rename, move and pattern rename refuse taken names. Keep these behaviors and their tests.
+- **External tools are optional.** Run them by `toolCommand(name)`, check `getCachedTools()` first, and keep a native fallback. In tests, set tools with `setCachedToolsForTesting`.
+- **Every command ends in `refreshUI()`**, which renders once. Don't call `screen.render()` from commands.
+- **Bug fixes come with a test** that fails without the fix.
 
-- **Single-key commands** — minimize modifier keys; frequent actions should be one keypress
-- **Always-visible layout** — tree pane (left) + file list (right) + status/command bars (top/bottom)
-- **Safe by default** — deletes use `trash` (moves to macOS Trash), never `rm -rf`
-- **Performance targets** — startup < 400ms, responsive with 10k–50k items in a directory
-- **Nostalgic feel** — DOS color palette (cyan dirs, green exes, red hidden), pseudo-graphic tree lines, information-dense layout
-- **No floating windows or mouse usage** — preserve the 1985–1995 terminal atmosphere
+## Optional tools
 
-## Key Bindings Reference
+`trash` (required for delete and prune), `bat` or `batcat`, `rsync`, `duf`, `chafa`. Install with `brew install trash bat rsync duf chafa` on macOS. What each does without its tool is in the README's Optional tools table.
 
-| Key | Action |
-|-----|--------|
-| `t` / `T` | Tag toggle / tag all |
-| `u` / `U` | Untag / untag all |
-| `F3` / `v` | Open viewer |
-| `F5` / `c` | Copy |
-| `F6` / `m` | Move/rename |
-| `F7` / `d` | Delete (via trash) |
-| `F8` | Prune |
-| `s` | Sort cycle |
-| `f` | Filespec filter |
-| `e` / `F4` | External editor |
-| `q` / `x` | Quit |
-| `?` | Help |
+## Design principles
 
-## External Tool Dependencies
+- Single-key commands; frequent actions are one key press.
+- Fixed layout: tree pane, file list, statistics pane, status bars. No floating windows, no mouse.
+- Safe by default (see the rules above).
+- Fast with large directories: tens of thousands of entries should stay responsive.
+- DOS-era look: cyan directories, box-drawn tree lines, dense information.
 
-Install them with Homebrew (macOS):
+## Docs to keep in step
 
-```bash
-brew install fd bat trash rsync dust duf chafa
-```
-
-Only `trash` is a hard requirement, and only for delete/prune (by design, no
-fallback to a raw `rm`). Every other tool — including `fd` and `bat` — has a
-native `fs`/`child_process` fallback and degrades gracefully if missing.
+When behavior changes, update `CHANGELOG.md` under `[Unreleased]`, the key list in `help-pane.ts` and the README's Keys table, and `TODO.md` if it tracks the feature. Screenshots change only through `bun run screenshots`, never by hand.

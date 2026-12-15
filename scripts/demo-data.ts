@@ -151,8 +151,8 @@ export function buildDemo(base: string = DEFAULT_DEMO_ROOT): { projects: string;
   }, 40);
 
   // Two old backups of the game for `xtree dedupe compare`: the June copy is
-  // fully contained in the September one; September has a newer level and
-  // one file that was later edited.
+  // fully contained in the September one (September only adds a level), and
+  // both hold an older render.ts than today's project.
   const backups = path.join(base, 'backups');
   const all = projectFiles();
   const june: Record<string, string> = {};
@@ -164,8 +164,10 @@ export function buildDemo(base: string = DEFAULT_DEMO_ROOT): { projects: string;
   const september: Record<string, string> = { ...june, 'levels/greenhouse.json': all['levels/greenhouse.json'] };
   writeTree(path.join(backups, 'pixel-garden-2025-06'), june, 200);
   writeTree(path.join(backups, 'pixel-garden-2025-09'), september, 120);
-  // A file that changed between the backup and today's project.
-  fs.writeFileSync(path.join(backups, 'pixel-garden-2025-09', 'src/render.ts'), filler('render, older', 4800));
+  // A file that changed between the backups and today's project.
+  for (const b of ['pixel-garden-2025-06', 'pixel-garden-2025-09']) {
+    fs.writeFileSync(path.join(backups, b, 'src/render.ts'), filler('render, older', 4800));
+  }
 
   stampDirs(base, new Date(BASE_DATE));
   return { projects, game, backups };

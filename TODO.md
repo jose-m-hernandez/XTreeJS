@@ -4,7 +4,7 @@ A modern revival of the classic DOS-era XTree file manager (1985-1995), built wi
 
 Updated based on the original XTree / XTreePro Gold / XTreeGold manual reference.
 
-**Test suite:** 518 tests passing
+**Test suite:** 546 tests passing
 **Planning:** Strategic milestones live in `ROADMAP.md`; this file tracks implementation tasks.
 
 ## Known Limitations
@@ -21,7 +21,7 @@ XTreeJS is a proof of concept; these are recorded, not planned.
 ## Done (P0)
 
 - [x] Two-pane layout (tree left, files right) with status bars
-- [x] Filesystem listing via fd (fallback to readdir)
+- [x] Filesystem listing via readdir with bounded concurrency (fd dropped: it hid dotfiles and gitignored files)
 - [x] Tree pane with expand/collapse (+/-/*)
 - [x] Tab navigation between panes
 - [x] Tagging system (t/T/u/U)
@@ -49,7 +49,6 @@ XTreeJS is a proof of concept; these are recorded, not planned.
 - [x] **Rename (n or r)** -- rename highlighted file/directory
 - [x] **Makedir (m in dir mode)** -- create new subdirectory when tree pane focused
 - [x] **Invert tag (i)** -- toggle tag on current file
-- [x] **Ctrl+I invert all tags** -- invert all tags across current view
 - [x] **External editor (e/F4)** -- open file in $EDITOR, suspending and resuming the TUI around it
 
 ### Viewer (matching original)

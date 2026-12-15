@@ -6,8 +6,19 @@ The format is based on Keep a Changelog and follows semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- `xtree --help` and `xtree --version`. A start directory that doesn't exist, or isn't a directory, now prints an error and exits with status 2.
+- `bun run demo` builds an invented project tree with fixed dates in `/tmp/xtreejs-demo`, and `bun run screenshots` renders the README screenshots from it on a headless screen (`docs/screen-*.svg`, identical on every run). `bun run typecheck` runs `tsc --noEmit`.
+- `CLAUDE.md`, the one-line `@AGENTS.md` bridge the 0.1.1 notes described but the repository didn't have.
+
 ### Changed
 
+- Directory listing no longer uses `fd`: it reads entries with `readdir` and stats them 32 at a time. It is about three times faster on a 20,000-file directory, and `fd` and `dust` are no longer probed for.
+- Optional tools are found under alternate names (`batcat` on Debian and Ubuntu), and every tool is run by the name that was found.
+- `$VISUAL` is used before `$EDITOR`, and an editor setting with arguments (`code -w`) works.
+- Copy and move destinations and the dedupe compare path accept `~` and paths relative to the current directory.
+- README, ARCHITECTURE.md and AGENTS.md rewritten for the current code. The README screenshot of a real home directory is replaced by reproducible screenshots of the demo tree.
 - Building the tree no longer stats every child serially: `expandNode` reads entries with `withFileTypes`, stats only symlinks and unknown types, builds child nodes with bounded concurrency (32), and sorts names with one shared `Intl.Collator` (same order as `localeCompare` with base sensitivity). On a directory of 5,000 subdirectories the tree build went from 372 ms to 74 ms. The existing symlink asymmetry (the tree follows symlinked directories; the "has subdirectories" test does not) is unchanged and now documented in the code.
 - `setupInput` no longer takes the unused `treePane` argument.
 - TypeScript is pinned in `devDependencies` at 7.0.2, so `bunx tsc --noEmit` no longer resolves whatever is latest.
@@ -22,6 +33,13 @@ The format is based on Keep a Changelog and follows semantic versioning.
 
 ### Fixed
 
+- Copy silently replaced files of the same name at the destination. It now lists them and asks before replacing; it refuses two tagged items with the same name and a copy onto itself. With `rsync`, a replaced file of the same size and modification second was skipped; without `rsync`, copying a directory into one that already had it nested it one level deeper instead of merging.
+- Rename replaced an existing file of the new name. It now refuses (a case-only rename on macOS still works).
+- Pattern rename could rename two files to the same name, losing one, could replace existing files, and accepted names with `/`. It now plans every name first and skips each of those with a reason.
+- `dedupe merge` could overwrite a file already in the destination; it now copies with no-overwrite.
+- The file list hid dotfiles, gitignored files and symlinks whenever `fd` was installed.
+- In the file list, names and the `<DIR>` marker were padded by length including color markup, so the size and date columns did not line up.
+- `bat` warnings were written over the screen.
 - File content and the file name shown in the viewer were drawn as markup: a line such as `{bold}x` lost its braces, and a file named `{bold}n.txt` was drawn as `n.txt`. Both (and the path in the top bar, and the hex text column) now show literally.
 - A file name or path containing blessed tag text (for example `{bold}x.txt`) was drawn as markup; the file pane, tree, status bar, statistics pane and confirm/prompt text now show it literally.
 - Moving the tree cursor and then refreshing (for example when directory stats finished computing) snapped the cursor back to the current directory.
