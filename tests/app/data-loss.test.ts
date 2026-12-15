@@ -6,7 +6,10 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { buildDemo } from '../../scripts/demo-data';
+import { createApp } from '../../src/app/app.js';
+import { createCommands } from '../../src/app/commands.js';
 import { copyAskingFirst, replaceQuestion } from '../../src/app/copy-flow.js';
+import { runDedupeCommand } from '../../src/cli/dedupe-cli.js';
 import { compareManifests, formatComparisonLines, isRedundant, scanTree } from '../../src/fs/dedupe.js';
 import { detectTools, setCachedToolsForTesting, type AvailableTools } from '../../src/fs/detect-tools.js';
 import { copyFiles, moveFiles } from '../../src/fs/operations.js';
@@ -222,6 +225,147 @@ describe('a folder with entries the comparison does not read', () => {
     await fs.symlink(at('nowhere'), at('dst/link'));
     const cmp = compareManifests(await scanTree(at('a')), await scanTree(at('dst')));
     expect(isRedundant(cmp)).toBe(true);
+  });
+});
+
+/** `xtree dedupe ...`: its exit status and everything it printed. */
+async function dedupe(...args: string[]): Promise<{ code: number; out: string }> {
+  const lines: string[] = [];
+  const collect = (...parts: unknown[]) => void lines.push(parts.join(' '));
+  const log = spyOn(console, 'log').mockImplementation(collect);
+  const error = spyOn(console, 'error').mockImplementation(collect);
+  try {
+    const code = await runDedupeCommand(args);
+    return { code, out: lines.join('\n') };
+  } finally {
+    log.mockRestore();
+    error.mockRestore();
+  }
+}
+
+// Each entry: what the two folders are, and the arguments that name them.
+const OVERLAPS: Array<[string, () => Promise<[string, string]>]> = [
+  ['the same folder twice', async () => [at('x'), at('x')]],
+  ['a folder and a symlink to it', async () => {
+    await fs.symlink(at('x'), at('link'));
+    return [at('x'), at('link')];
+  }],
+  ['a symlink to a folder and the folder', async () => {
+    await fs.symlink(at('x'), at('link'));
+    return [at('link'), at('x')];
+  }],
+  ['a folder and one inside it', async () => [at('x'), at('x/sub')]],
+  ['a folder and the one holding it', async () => [at('x/sub'), at('x')]],
+  ['a folder and one reached through a symlink into it', async () => {
+    await fs.symlink(at('x/sub'), at('link'));
+    return [at('x'), at('link')];
+  }],
+];
+
+describe('dedupe given folders that are not separate', () => {
+  beforeEach(async () => {
+    await write('x/sub/f', 'the only copy');
+  });
+
+  for (const [what, args] of OVERLAPS) {
+    test(`compare refuses ${what}`, async () => {
+      const { code, out } = await dedupe('compare', ...(await args()));
+      expect(code).not.toBe(0);
+      expect(out).toContain('Refusing');
+      expect(out).not.toContain('safe to discard');
+    });
+  }
+
+  test('compare refuses one folder spelled in another letter case', async () => {
+    // Only meaningful where the disk treats the two spellings as one folder.
+    if (!(await fs.stat(at('X')).catch(() => null))) return;
+    const { code, out } = await dedupe('compare', at('x'), at('X'));
+    expect(code).not.toBe(0);
+    expect(out).toContain('Refusing');
+    expect(out).not.toContain('safe to discard');
+  });
+
+  test('compare still accepts two separate folders, one a name prefix of the other', async () => {
+    await write('x2/sub/f', 'the only copy');
+    const { code, out } = await dedupe('compare', at('x'), at('x2'));
+    expect(code).toBe(0);
+    expect(out).toContain('safe to discard');
+  });
+
+  const merges: Array<[string, () => Promise<string[]>]> = [
+    ['the destination inside a source', async () => [at('x/out'), at('x'), at('other')]],
+    ['a source inside the destination', async () => [at('x'), at('x/sub'), at('other')]],
+    ['the destination that is a source', async () => [at('x'), at('x'), at('other')]],
+    ['the same source twice', async () => [at('merged'), at('x'), at('x')]],
+    ['one source inside another', async () => [at('merged'), at('x'), at('x/sub')]],
+    ['a source given again as a symlink', async () => {
+      await fs.symlink(at('x'), at('link'));
+      return [at('merged'), at('x'), at('link')];
+    }],
+    ['a new destination under a symlink into a source', async () => {
+      await fs.symlink(at('x'), at('link'));
+      return [at('link/new/out'), at('x'), at('other')];
+    }],
+  ];
+
+  for (const [what, args] of merges) {
+    test(`merge refuses ${what} and writes nothing`, async () => {
+      await write('other/g', 'other');
+      const argv = await args();
+      const before = (await fs.readdir(tmp, { recursive: true })).sort();
+      const { code, out } = await dedupe('merge', ...argv);
+      expect(code).not.toBe(0);
+      expect(out).toContain('Refusing');
+      expect((await fs.readdir(tmp, { recursive: true })).sort()).toEqual(before);
+    });
+  }
+
+  test('Ctrl+D in the app refuses a folder against the one holding it', async () => {
+    await fs.mkdir(at('x/empty'));
+    const h = createHeadlessScreen();
+    try {
+      const app = await createApp(h.screen, at('x'), { treeRoot: at('x') });
+      const panel = app.activePanel();
+      await panel.loadDirectory(at('x'));
+      panel.state.selectedIndex = panel.state.entries.findIndex((e) => e.name === 'empty');
+      const running = (createCommands(app).onDedupeCompare as () => Promise<void>)();
+      await flush();
+      expect(screenText(h.screen).join('\n')).toContain('Compare "empty" against');
+      press(h.screen, 'enter'); // the offered path is the folder that holds it
+      await flush(150);
+      const text = screenText(h.screen).join('\n');
+      press(h.screen, 'q');
+      await running;
+      expect(text).toContain('Refusing');
+      expect(text).not.toContain('safe to discard');
+    } finally {
+      h.destroy();
+    }
+  });
+});
+
+describe('a merge source with entries that are not copied', () => {
+  test('lists each symlink and special file and exits non-zero', async () => {
+    await write('a/f', 'one');
+    await write('b/g', 'two');
+    await fs.mkdir(at('a/sub'));
+    await fs.symlink(at('nowhere'), at('a/sub/link'));
+    expect(Bun.spawnSync(['mkfifo', at('b/pipe')]).exitCode).toBe(0);
+    const { code, out } = await dedupe('merge', at('merged'), at('a'), at('b'));
+    expect(code).not.toBe(0);
+    expect(out).toContain('Not merged');
+    expect(out).toContain(at('a/sub/link'));
+    expect(out).toContain(at('b/pipe'));
+    expect(await read('merged/f')).toBe('one');
+    expect(await read('merged/g')).toBe('two');
+  });
+
+  test('a merge that copies everything still exits 0', async () => {
+    await write('a/f', 'one');
+    await write('b/g', 'two');
+    const { code, out } = await dedupe('merge', at('merged'), at('a'), at('b'));
+    expect(code).toBe(0);
+    expect(out).not.toContain('Not merged');
   });
 });
 

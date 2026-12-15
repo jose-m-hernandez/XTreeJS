@@ -10,6 +10,7 @@ import {
   formatComparisonLines,
   planMerge,
   executeMergePlan,
+  overlapRefusal,
 } from '../fs/dedupe.js';
 
 const USAGE = `Usage:
@@ -19,18 +20,27 @@ const USAGE = `Usage:
       side and any path present in both with conflicting content. Symlinks
       and special files are not compared. Exits with status 1 if dirA is NOT
       a redundant subset of dirB, or holds any of those, and 0 otherwise.
+      Exits with status 2, comparing nothing, if the two are the same folder
+      or one holds the other.
 
   xtree dedupe merge <destDir> <sourceDir> [<sourceDir> ...]
       Merge two or more directory trees into <destDir>, deduplicating any
       file whose content is identical everywhere it appears. A path with
       different content across sources is never silently resolved -- every
       version is written to <destDir> with a "(CONFLICT-<source>)" suffix
-      for manual review. Sources are left untouched.`;
+      for manual review. Sources are left untouched. Symlinks and special
+      files are not copied: they are listed and the exit status is 1. No two
+      of the folders given may be the same or hold one another (status 2).`;
 
 async function runCompare(args: string[]): Promise<number> {
   const [dirA, dirB] = args;
   if (!dirA || !dirB) {
     console.error(USAGE);
+    return 2;
+  }
+  const refusal = await overlapRefusal(path.resolve(dirA), path.resolve(dirB), dirA, dirB);
+  if (refusal) {
+    console.error(refusal);
     return 2;
   }
   const a = await scanTree(path.resolve(dirA));
@@ -49,6 +59,17 @@ async function runMerge(args: string[]): Promise<number> {
   const dest = path.resolve(destArg);
   const sources = sourceArgs.map((s) => path.resolve(s));
 
+  const folders = [dest, ...sources];
+  for (let i = 0; i < folders.length; i++) {
+    for (let j = i + 1; j < folders.length; j++) {
+      const refusal = await overlapRefusal(folders[i], folders[j], args[i], args[j]);
+      if (refusal) {
+        console.error(refusal);
+        return 2;
+      }
+    }
+  }
+
   const plan = await planMerge(sources);
   console.log(`Merging ${sources.length} sources into ${dest}`);
   console.log(`  unique paths: ${plan.totalUniquePaths}`);
@@ -63,15 +84,18 @@ async function runMerge(args: string[]): Promise<number> {
   if (result.errors.length > 0) {
     console.error(`Errors:`);
     for (const e of result.errors) console.error(`  ${e}`);
-    return 1;
-  }
-  if (plan.conflicts.length > 0) {
+  } else if (plan.conflicts.length > 0) {
     console.log(
       `\n${plan.conflicts.length} conflict(s) were written as separate (CONFLICT-<source>) ` +
         `files -- review and resolve them by hand before treating the merge as final.`
     );
   }
-  return 0;
+  if (plan.notMerged.length > 0) {
+    console.error(`\nNot merged (symlinks and special files): ${plan.notMerged.length}`);
+    for (const p of plan.notMerged) console.error(`  ${p}`);
+    console.error(`Do not discard a source that holds any of these -- they were not copied.`);
+  }
+  return result.errors.length > 0 || plan.notMerged.length > 0 ? 1 : 0;
 }
 
 export async function runDedupeCommand(args: string[]): Promise<number> {

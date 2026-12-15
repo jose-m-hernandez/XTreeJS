@@ -25,7 +25,7 @@ import { showPrompt, showConfirm, showAttributes } from '../tui/prompt.js';
 import { copyAskingFirst } from './copy-flow.js';
 import { showHelp, showQuickRef } from '../tui/help-pane.js';
 import { showTextReport, showBusyMessage } from '../tui/dedupe-pane.js';
-import { scanTree, compareManifests, formatComparisonLines } from '../fs/dedupe.js';
+import { scanTree, compareManifests, formatComparisonLines, overlapRefusal } from '../fs/dedupe.js';
 import type { App } from './app.js';
 import { resolveUserPath } from '../util/user-path.js';
 
@@ -571,6 +571,18 @@ export function createCommands(app: App): InputCallbacks {
           }
         } catch {
           await showConfirm(screen, `Directory not found: ${resolvedOther}`);
+          app.refreshUI();
+          return;
+        }
+
+        const refusal = await overlapRefusal(
+          entry.path,
+          resolvedOther,
+          entry.name,
+          path.basename(resolvedOther)
+        );
+        if (refusal) {
+          await showConfirm(screen, refusal);
           app.refreshUI();
           return;
         }

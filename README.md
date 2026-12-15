@@ -59,7 +59,7 @@ pixel-garden-2025-06  vs  pixel-garden-2025-09
 pixel-garden-2025-06 is a redundant subset of pixel-garden-2025-09 -- safe to discard pixel-garden-2025-06.
 ```
 
-It exits 0 when the first tree is safe to discard and 1 when it is not, so it works in scripts. Symlinks and special files are not compared, so a first tree that holds any is listed with them and never called safe. `xtree dedupe merge <dest> <src> <src>...` merges trees, keeping one copy of each identical file and every version of a file that differs. In the app, `Ctrl+D` on a directory runs the same comparison, read-only.
+It exits 0 when the first tree is safe to discard and 1 when it is not, so it works in scripts. Symlinks and special files are not compared, so a first tree that holds any is listed with them and never called safe. Two folders that are the same one (also through a symlink), or where one holds the other, are refused with status 2. `xtree dedupe merge <dest> <src> <src>...` merges trees, keeping one copy of each identical file and every version of a file that differs; it refuses overlapping folders the same way, and lists any symlinks and special files it did not copy and exits 1. In the app, `Ctrl+D` on a directory runs the same comparison, read-only.
 
 ## Safe by default
 

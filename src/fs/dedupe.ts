@@ -63,6 +63,54 @@ export async function scanTree(
   return manifest;
 }
 
+// A folder on disk, told apart by device and inode rather than by spelling, so
+// symlinks and letter case cannot make one folder look like two. `self` is
+// missing when the path does not exist yet; `chain` then starts at its nearest
+// existing parent.
+async function folderIdentity(dir: string): Promise<{ self?: string; chain: Set<string> }> {
+  let current = path.resolve(dir);
+  let exists = true;
+  let real: string;
+  for (;;) {
+    try {
+      real = await fs.realpath(current);
+      break;
+    } catch (err: any) {
+      if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') throw err;
+      exists = false;
+      current = path.dirname(current);
+    }
+  }
+
+  const ids: string[] = [];
+  for (let at = real; ; at = path.dirname(at)) {
+    const stat = await fs.stat(at, { bigint: true });
+    ids.push(`${stat.dev}:${stat.ino}`);
+    if (at === path.dirname(at)) break;
+  }
+  return { self: exists ? ids[0] : undefined, chain: new Set(ids) };
+}
+
+/**
+ * Why these two folders cannot be compared or merged -- they are one folder, or
+ * one holds the other -- or null when they are separate. Comparing a folder
+ * with itself would otherwise call the only copy safe to discard.
+ */
+export async function overlapRefusal(
+  dirA: string,
+  dirB: string,
+  labelA: string = dirA,
+  labelB: string = dirB
+): Promise<string | null> {
+  const [a, b] = await Promise.all([folderIdentity(dirA), folderIdentity(dirB)]);
+  let problem: string;
+  if (a.self && a.self === b.self) problem = `${labelA} and ${labelB} are the same folder`;
+  else if (a.self && b.chain.has(a.self)) problem = `${labelA} holds ${labelB}`;
+  else if (b.self && a.chain.has(b.self)) problem = `${labelB} holds ${labelA}`;
+  else return null;
+  return `Refusing: ${problem}. Choose separate folders; nothing was compared or merged.`;
+}
+
 export interface TreeComparison {
   /** paths present only in A */
   onlyInA: string[];
@@ -155,6 +203,8 @@ export interface MergePlan {
   totalUniquePaths: number;
   duplicateCopiesSkipped: number;
   conflicts: Array<{ relPath: string; sources: string[] }>;
+  /** symlinks and special files in the sources, which the merge does not copy */
+  notMerged: string[];
 }
 
 // For any relative path found in more than one source: if every occurrence
@@ -216,6 +266,9 @@ export async function planMerge(
     totalUniquePaths: allRels.size,
     duplicateCopiesSkipped,
     conflicts,
+    notMerged: sourceRoots
+      .flatMap((root) => manifests.get(root)!.skipped.map((rel) => path.join(root, rel)))
+      .sort(),
   };
 }
 

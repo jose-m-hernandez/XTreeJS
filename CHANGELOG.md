@@ -39,6 +39,8 @@ The format is based on Keep a Changelog and follows semantic versioning.
 - Without `rsync`, replacing a file that had other hard links changed those files too. The new content is now written beside it and renamed over it.
 - The confirm box cut off long questions along with their `y`/`n` instructions. It now grows to fit, keeps the instructions visible, and the copy question names five items and counts the rest.
 - `dedupe compare` could call a folder safe to discard when it held symlinks or special files, which are not compared. It now lists them, does not say so, and exits 1.
+- `dedupe compare` (and `Ctrl+D` in the app) called a folder safe to discard when compared with itself, with a symlink to itself, or with a folder holding it. Folders that are the same one, or where one holds the other, are now refused, by `dedupe merge` too.
+- `dedupe merge` skipped symlinks and special files without saying so and exited 0. It now lists them and exits 1.
 - `bun run demo` and `bun run screenshots` deleted files a person had added to the demo folder. They now refuse and name them.
 - Copy silently replaced files of the same name at the destination. It now lists them and asks before replacing; it refuses two tagged items with the same name and a copy onto itself. With `rsync`, a replaced file of the same size and modification second was skipped; without `rsync`, copying a directory into one that already had it nested it one level deeper instead of merging.
 - Without `rsync`, replacing a destination item that was a symlink (or merging into a directory that held symlinks) wrote through the link to its target, which could be outside the destination. The fallback copy is now built in and replaces links instead of following them.
