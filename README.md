@@ -111,7 +111,7 @@ XTreeJS uses these when they are on your `PATH` and works without them. On macOS
 |---|---|---|
 | `trash` | Delete and prune | Delete and prune refuse to run |
 | `bat` | Syntax highlighting in the viewer | Plain text |
-| `rsync` | Copy, and moves across disks | `cp -R` and a plain file copy |
+| `rsync` | Copy, and moves across disks | A built-in copy |
 | `duf` | Disk size and free space | `df -h` |
 | `chafa` | Image preview in the viewer | A file-info page |
 

@@ -12,6 +12,8 @@ import {
 import type { AvailableTools } from '../../src/fs/detect-tools.js';
 
 const TEST_DIR = '/tmp/claude/xtreejs-ops-test';
+// The "with rsync" tests run the real rsync, so they only run where it is installed.
+const HAS_RSYNC = Bun.which('rsync') !== null;
 const SRC_DIR = path.join(TEST_DIR, 'src');
 const DST_DIR = path.join(TEST_DIR, 'dst');
 let originalTools: AvailableTools | null = null;
@@ -347,7 +349,7 @@ describe('patternRename never collapses or loses files', () => {
 
 describe('copyFiles asks before replacing', () => {
   for (const rsync of [true, false]) {
-    describe(rsync ? 'with rsync' : 'without rsync', () => {
+    describe.skipIf(rsync && !HAS_RSYNC)(rsync ? 'with rsync' : 'without rsync', () => {
       beforeEach(() => {
         setCachedToolsForTesting({ bat: false, trash: false, rsync, duf: false, chafa: false });
       });
@@ -377,6 +379,40 @@ describe('copyFiles asks before replacing', () => {
         expect(result.success).toBe(true);
         await expect(fs.readFile(path.join(DST_DIR, 'subdir', 'nested.txt'), 'utf-8')).resolves.toBe('nested');
         expect(await fs.readdir(path.join(DST_DIR, 'subdir'))).toEqual(['nested.txt']);
+      });
+
+      test('replacing a symlink replaces the link, never the file it points to', async () => {
+        const outside = path.join(TEST_DIR, 'outside');
+        await fs.mkdir(outside);
+        await fs.writeFile(path.join(outside, 'target.txt'), 'keep me');
+        await fs.symlink(path.join(outside, 'target.txt'), path.join(DST_DIR, 'file1.txt'));
+
+        const result = await copyFiles([path.join(SRC_DIR, 'file1.txt')], DST_DIR, { overwrite: true });
+
+        expect(result.success).toBe(true);
+        await expect(fs.readFile(path.join(outside, 'target.txt'), 'utf-8')).resolves.toBe('keep me');
+        expect((await fs.lstat(path.join(DST_DIR, 'file1.txt'))).isSymbolicLink()).toBe(false);
+        await expect(fs.readFile(path.join(DST_DIR, 'file1.txt'), 'utf-8')).resolves.toBe('content1');
+      });
+
+      test('merging a directory replaces symlinks inside it, and a symlinked directory, without following them', async () => {
+        const outside = path.join(TEST_DIR, 'outside');
+        await fs.mkdir(outside);
+        await fs.writeFile(path.join(outside, 'nested.txt'), 'keep me');
+        await fs.mkdir(path.join(DST_DIR, 'subdir'));
+        await fs.symlink(path.join(outside, 'nested.txt'), path.join(DST_DIR, 'subdir', 'nested.txt'));
+
+        const merged = await copyFiles([path.join(SRC_DIR, 'subdir')], DST_DIR, { overwrite: true });
+        expect(merged.success).toBe(true);
+        await expect(fs.readFile(path.join(outside, 'nested.txt'), 'utf-8')).resolves.toBe('keep me');
+        await expect(fs.readFile(path.join(DST_DIR, 'subdir', 'nested.txt'), 'utf-8')).resolves.toBe('nested');
+
+        await fs.rm(path.join(DST_DIR, 'subdir'), { recursive: true });
+        await fs.symlink(outside, path.join(DST_DIR, 'subdir'));
+        const replaced = await copyFiles([path.join(SRC_DIR, 'subdir')], DST_DIR, { overwrite: true });
+        expect(replaced.success).toBe(true);
+        await expect(fs.readFile(path.join(outside, 'nested.txt'), 'utf-8')).resolves.toBe('keep me');
+        expect((await fs.lstat(path.join(DST_DIR, 'subdir'))).isDirectory()).toBe(true);
       });
     });
   }

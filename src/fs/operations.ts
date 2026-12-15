@@ -89,25 +89,53 @@ export async function copyFiles(
           return { success: false, error: `rsync failed for ${src}` };
         }
       } else {
-        // Fallback: use cp
-        const destPath = path.join(destination, path.basename(src));
-        const stat = await fs.lstat(src);
-        if (stat.isDirectory()) {
-          // `cp -R a dest/a` nests into dest/a/a when dest/a exists, so copy
-          // the directory's contents ("a/.") instead.
-          const result = await $`cp -R ${src + '/.'} ${destPath}`.quiet().nothrow();
-          if (result.exitCode !== 0) {
-            return { success: false, error: `cp failed for ${src}` };
-          }
-        } else {
-          await fs.copyFile(src, destPath);
-        }
+        const error = await copyEntryNoFollow(src, path.join(destination, path.basename(src)));
+        if (error) return { success: false, error };
       }
     }
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message };
   }
+}
+
+/**
+ * Copy one file, symlink or directory to `dest` without rsync, merging into
+ * a directory that already exists. A symlink already at a destination path
+ * is removed and replaced, never written through: `cp` and `fs.copyFile`
+ * both open an existing destination and follow it, so replacing a file
+ * whose name in `dest` is a link would overwrite the link's target outside
+ * the destination. A directory is never replaced by a file or the other way
+ * round; that returns an error instead. Returns an error message, or null.
+ */
+async function copyEntryNoFollow(src: string, dest: string): Promise<string | null> {
+  const srcStat = await fs.lstat(src);
+  const destStat = await fs.lstat(dest).catch((err: any) => {
+    if (err?.code === 'ENOENT') return null;
+    throw err;
+  });
+
+  if (destStat?.isSymbolicLink()) {
+    await fs.unlink(dest);
+  } else if (destStat && destStat.isDirectory() !== srcStat.isDirectory()) {
+    return srcStat.isDirectory()
+      ? `Cannot replace the file ${dest} with a directory`
+      : `Cannot replace the directory ${dest} with a file`;
+  }
+
+  if (srcStat.isDirectory()) {
+    if (!destStat || destStat.isSymbolicLink()) await fs.mkdir(dest, { mode: srcStat.mode & 0o7777 });
+    for (const name of await fs.readdir(src)) {
+      const error = await copyEntryNoFollow(path.join(src, name), path.join(dest, name));
+      if (error) return error;
+    }
+  } else if (srcStat.isSymbolicLink()) {
+    await fs.symlink(await fs.readlink(src), dest);
+  } else {
+    await fs.copyFile(src, dest);
+    await fs.chmod(dest, srcStat.mode & 0o7777);
+  }
+  return null;
 }
 
 export async function moveFiles(

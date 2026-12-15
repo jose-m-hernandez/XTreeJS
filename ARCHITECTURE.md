@@ -56,8 +56,8 @@ To add a key: add a row to `keymap.ts`, implement the action in `commands.ts` (a
 |---|---|---|
 | List a directory | `readdir` + `lstat` with 32 in flight (`fs/list.ts`) | (no tool) |
 | Build the tree | `readdir` with file types, stat only symlinks (`state/tree-state.ts`) | (no tool) |
-| Copy | `rsync -a --ignore-times` | `cp -R src/. dest` |
-| Move | `fs.rename`; across disks, copy then remove | same, with the `cp` copy |
+| Copy | `rsync -a --ignore-times` | built-in recursive copy that replaces symlinks instead of following them |
+| Move | `fs.rename`; across disks, copy then remove | same, with the built-in copy |
 | Delete, prune | `trash` | **Refuses.** No fallback to `rm`. |
 | View | `bat` for highlighting, `chafa` for images | plain text, a file-info page |
 | Disk space | `duf` | `df -h` |
@@ -72,7 +72,7 @@ Earlier versions listed directories with `fd`. That was dropped: `fd` hides dotf
 These are the promises a file manager has to keep. Each has tests in `tests/fs/operations.test.ts` or `tests/fs/dedupe.test.ts`.
 
 - **Nothing destructive without the trash.** Delete and prune require `trash`; prune also asks twice.
-- **Nothing is silently replaced.** `copyFiles` checks the destination first and returns the conflicts, and the app asks before retrying with `overwrite`. It also refuses two sources with the same name and copying a directory onto itself. `renameFile` refuses a name taken by another file (a case-only rename on macOS is allowed, because it is the same inode). `patternRename` plans every new name before touching anything and skips names that collide with each other or with existing files, or that contain a path separator. `executeMergePlan` copies with `COPYFILE_EXCL`.
+- **Nothing is silently replaced.** `copyFiles` checks the destination first and returns the conflicts, and the app asks before retrying with `overwrite`. It also refuses two sources with the same name and copying a directory onto itself, and a symlink at the destination is replaced, never written through to its target. `renameFile` refuses a name taken by another file (a case-only rename on macOS is allowed, because it is the same inode). `patternRename` plans every new name before touching anything and skips names that collide with each other or with existing files, or that contain a path separator. `executeMergePlan` copies with `COPYFILE_EXCL`.
 - **Names are data**, both on screen (escaped) and in shell commands (Bun's `$` passes arguments without a shell).
 
 ## State

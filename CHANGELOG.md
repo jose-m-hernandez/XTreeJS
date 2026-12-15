@@ -14,6 +14,7 @@ The format is based on Keep a Changelog and follows semantic versioning.
 
 ### Changed
 
+- The copy tests that use the real `rsync` are skipped on machines without it.
 - Directory listing no longer uses `fd`: it reads entries with `readdir` and stats them 32 at a time. It is about three times faster on a 20,000-file directory, and `fd` and `dust` are no longer probed for.
 - Optional tools are found under alternate names (`batcat` on Debian and Ubuntu), and every tool is run by the name that was found.
 - `$VISUAL` is used before `$EDITOR`, and an editor setting with arguments (`code -w`) works.
@@ -34,6 +35,7 @@ The format is based on Keep a Changelog and follows semantic versioning.
 ### Fixed
 
 - Copy silently replaced files of the same name at the destination. It now lists them and asks before replacing; it refuses two tagged items with the same name and a copy onto itself. With `rsync`, a replaced file of the same size and modification second was skipped; without `rsync`, copying a directory into one that already had it nested it one level deeper instead of merging.
+- Without `rsync`, replacing a destination item that was a symlink (or merging into a directory that held symlinks) wrote through the link to its target, which could be outside the destination. The fallback copy is now built in and replaces links instead of following them.
 - Rename replaced an existing file of the new name. It now refuses (a case-only rename on macOS still works).
 - Pattern rename could rename two files to the same name, losing one, could replace existing files, and accepted names with `/`. It now plans every name first and skips each of those with a reason.
 - `dedupe merge` could overwrite a file already in the destination; it now copies with no-overwrite.
