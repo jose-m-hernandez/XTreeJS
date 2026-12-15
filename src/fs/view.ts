@@ -1,5 +1,5 @@
 import { $ } from 'bun';
-import { getCachedTools } from './detect-tools.js';
+import { getCachedTools, toolCommand } from './detect-tools.js';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 
@@ -40,7 +40,7 @@ async function viewImage(
       // Size chafa output to fit the viewer area (leave room for borders/bars)
       const w = Math.max(20, cols - 4);
       const h = Math.max(10, rows - 6);
-      const result = await $`chafa --size=${w}x${h} --animate=off --color-space=din99d --symbols=block+border+space+extra --polite=on ${filePath}`
+      const result = await $`${toolCommand('chafa')} --size=${w}x${h} --animate=off --color-space=din99d --symbols=block+border+space+extra --polite=on ${filePath}`
         .quiet().nothrow().text();
       const imageLines = result.split('\n');
       return {
@@ -73,7 +73,8 @@ async function viewText(filePath: string): Promise<ViewResult> {
   let content: string;
   if (tools?.bat) {
     const result =
-      await $`bat --style=plain --color=always --paging=never ${filePath}`
+      await $`${toolCommand('bat')} --style=plain --color=always --paging=never ${filePath}`
+        .quiet()
         .text();
     content = result;
   } else {

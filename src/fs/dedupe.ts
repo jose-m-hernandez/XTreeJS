@@ -10,7 +10,7 @@
 // silently resolved by picking one side.
 
 import * as fs from 'fs/promises';
-import { createReadStream } from 'fs';
+import { createReadStream, constants as fsConstants } from 'fs';
 import { createHash } from 'crypto';
 import * as path from 'path';
 
@@ -217,7 +217,9 @@ export async function executeMergePlan(
     const dest = path.join(destRoot, action.destRelPath);
     try {
       await fs.mkdir(path.dirname(dest), { recursive: true });
-      await fs.copyFile(src, dest);
+      // Never replace a file already in the destination: a merge into a
+      // non-empty directory reports the clash instead of losing that file.
+      await fs.copyFile(src, dest, fsConstants.COPYFILE_EXCL);
       // Preserve the source's mtime so the merged copy still reflects when
       // the content was actually last touched, not when it was merged.
       const stat = await fs.stat(src);

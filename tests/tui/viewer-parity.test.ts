@@ -259,7 +259,7 @@ beforeAll(() => {
   savedTools = getCachedTools();
   // No bat: lines are the file's own text, with no ANSI colour in them.
   setCachedToolsForTesting({
-    fd: false, bat: false, trash: false, rsync: false, dust: false, duf: false, chafa: false,
+    bat: false, trash: false, rsync: false, duf: false, chafa: false,
   });
 });
 

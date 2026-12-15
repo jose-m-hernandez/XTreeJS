@@ -2,6 +2,7 @@ import * as path from 'path';
 import * as fs from 'fs/promises';
 import type { Dirent } from 'fs';
 import { hasSubdirectories } from '../fs/list.js';
+import { mapLimit, FS_CONCURRENCY } from '../util/map-limit.js';
 
 /** Same ordering as localeCompare(b, undefined, { sensitivity: 'base' }), built once. */
 const NAME_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base' });
@@ -40,27 +41,7 @@ export async function createTreeNode(
   };
 }
 
-const CHILD_CONCURRENCY = 32;
-
-/** Maps `items` through `fn` with at most `limit` in flight; results keep input order. */
-async function mapLimit<T, R>(
-  items: T[],
-  limit: number,
-  fn: (item: T, index: number) => Promise<R>
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const worker = async (): Promise<void> => {
-    while (next < items.length) {
-      const i = next++;
-      results[i] = await fn(items[i], i);
-    }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(limit, items.length) }, () => worker())
-  );
-  return results;
-}
+const CHILD_CONCURRENCY = FS_CONCURRENCY;
 
 /**
  * Known symlink asymmetry, kept on purpose and not fixed here: expandNode

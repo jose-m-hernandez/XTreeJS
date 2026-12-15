@@ -26,6 +26,7 @@ import { showHelp, showQuickRef } from '../tui/help-pane.js';
 import { showTextReport, showBusyMessage } from '../tui/dedupe-pane.js';
 import { scanTree, compareManifests, formatComparisonLines } from '../fs/dedupe.js';
 import type { App } from './app.js';
+import { resolveUserPath } from '../util/user-path.js';
 
 // The key callbacks. Each one resolves app.activePanel() in its own body, at
 // call time, so a later change of the active panel is seen by the next key.
@@ -71,10 +72,22 @@ export function createCommands(app: App): InputCallbacks {
           return;
         }
 
-        const result = await copyFiles(
-          targets.map((t) => t.path),
-          dest
-        );
+        const destDir = resolveUserPath(dest, p.state.currentPath);
+        const sources = targets.map((t) => t.path);
+        let result = await copyFiles(sources, destDir);
+        if (result.conflicts) {
+          // Nothing was copied yet: ask before replacing anything.
+          const names = result.conflicts.map((c) => path.basename(c)).join(', ');
+          const replace = await showConfirm(
+            screen,
+            `${result.conflicts.length} item(s) already exist in ${destDir} (${names}). Replace them?`
+          );
+          if (!replace) {
+            app.refreshUI();
+            return;
+          }
+          result = await copyFiles(sources, destDir, { overwrite: true });
+        }
         await app.finishFileOperation(targets, result, 'Copy');
       },
 
@@ -96,7 +109,7 @@ export function createCommands(app: App): InputCallbacks {
 
         const result = await moveFiles(
           targets.map((t) => t.path),
-          dest
+          resolveUserPath(dest, p.state.currentPath)
         );
         await app.finishFileOperation(targets, result, 'Move');
       },
@@ -556,7 +569,7 @@ export function createCommands(app: App): InputCallbacks {
           return;
         }
 
-        const resolvedOther = path.resolve(otherPath);
+        const resolvedOther = resolveUserPath(otherPath, p.state.currentPath);
         try {
           const stat = await fs.stat(resolvedOther);
           if (!stat.isDirectory()) {

@@ -248,3 +248,31 @@ describe('matchFilespec', () => {
     expect(matchFilespec('Other', 'Makefile')).toBe(false);
   });
 });
+
+describe('listDirectory shows every entry, whatever tools are installed', () => {
+  // With fd installed, the old listing hid dotfiles, gitignored files and
+  // symlinks, because those are fd's defaults.
+  test('dotfiles, gitignored files and symlinks are all listed', async () => {
+    const dir = path.join(TEST_DIR, 'repo');
+    await fs.mkdir(path.join(dir, '.git'), { recursive: true });
+    await fs.writeFile(path.join(dir, '.gitignore'), '*.log\n');
+    await fs.writeFile(path.join(dir, '.env'), 'X=1');
+    await fs.writeFile(path.join(dir, 'build.log'), 'ignored by git');
+    await fs.writeFile(path.join(dir, 'main.ts'), '');
+    await fs.symlink(path.join(dir, 'main.ts'), path.join(dir, 'entry.ts'));
+    const names = (await listDirectory(dir)).map((e) => e.name).sort();
+    expect(names).toEqual(['.env', '.git', '.gitignore', 'build.log', 'entry.ts', 'main.ts']);
+  });
+
+  test('a large directory keeps every entry and sorts them', async () => {
+    const dir = path.join(TEST_DIR, 'wide');
+    await fs.mkdir(dir);
+    await Promise.all(
+      Array.from({ length: 500 }, (_, i) => fs.writeFile(path.join(dir, `f${String(i).padStart(3, '0')}.txt`), ''))
+    );
+    const names = (await listDirectory(dir)).map((e) => e.name);
+    expect(names).toHaveLength(500);
+    expect(names[0]).toBe('f000.txt');
+    expect(names[499]).toBe('f499.txt');
+  });
+});

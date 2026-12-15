@@ -1,8 +1,8 @@
-import { $ } from 'bun';
-import { getCachedTools } from './detect-tools.js';
 import * as path from 'path';
 import * as fs from 'fs/promises';
 import type { Dirent } from 'fs';
+import { mapLimit, FS_CONCURRENCY } from '../util/map-limit.js';
+import type { SortOrder, SortDirection } from '../types.js';
 
 export interface FileEntry {
   name: string;
@@ -35,43 +35,29 @@ async function toFileEntry(fullPath: string, name: string): Promise<FileEntry | 
   }
 }
 
-async function listWithFd(dirPath: string): Promise<FileEntry[]> {
+/**
+ * One directory level: every entry readdir returns, hidden files and symlinks
+ * included, stat'd with bounded concurrency. Entries that vanish or can't be
+ * stat'd between the readdir and the lstat are skipped.
+ *
+ * This used to shell out to `fd` when it was installed. fd's defaults hide
+ * dotfiles, gitignored files and symlinks, so the file list changed with
+ * whether fd happened to be on the PATH, and fd only returns names, so every
+ * entry still needed an lstat. For a single level, readdir is both correct
+ * and faster.
+ */
+async function listOneLevel(dirPath: string): Promise<FileEntry[]> {
+  let names: string[];
   try {
-    const result =
-      await $`fd . ${dirPath} --max-depth 1 --type f --type d --color never`.text();
-    const lines = result.trim().split('\n').filter(Boolean);
-
-    const entries: FileEntry[] = [];
-    for (const line of lines) {
-      const fullPath = line.startsWith('/') ? line : path.resolve(dirPath, line);
-      // Skip the directory itself
-      if (path.resolve(fullPath) === path.resolve(dirPath)) continue;
-      const entry = await toFileEntry(fullPath, path.basename(fullPath));
-      if (entry) entries.push(entry);
-    }
-    return entries;
+    names = await fs.readdir(dirPath);
   } catch {
     return [];
   }
+  const entries = await mapLimit(names, FS_CONCURRENCY, (name) =>
+    toFileEntry(path.join(dirPath, name), name)
+  );
+  return entries.filter((e): e is FileEntry => e !== null);
 }
-
-async function listWithReaddir(dirPath: string): Promise<FileEntry[]> {
-  try {
-    const names = await fs.readdir(dirPath);
-    const entries: FileEntry[] = [];
-
-    for (const name of names) {
-      const fullPath = path.join(dirPath, name);
-      const entry = await toFileEntry(fullPath, name);
-      if (entry) entries.push(entry);
-    }
-    return entries;
-  } catch {
-    return [];
-  }
-}
-
-import type { SortOrder, SortDirection } from '../types.js';
 
 export function sortEntries(
   entries: FileEntry[],
@@ -144,19 +130,7 @@ export async function listDirectory(
   sortDirection: SortDirection = 'asc',
   filespec: string = '*'
 ): Promise<FileEntry[]> {
-  const tools = getCachedTools();
-  let entries: FileEntry[];
-
-  if (tools?.fd) {
-    entries = await listWithFd(dirPath);
-    // fd might fail on certain dirs — fall back
-    if (entries.length === 0) {
-      entries = await listWithReaddir(dirPath);
-    }
-  } else {
-    entries = await listWithReaddir(dirPath);
-  }
-
+  let entries = await listOneLevel(dirPath);
   entries = filterByFilespec(entries, filespec);
   entries = sortEntries(entries, sortOrder, sortDirection);
 

@@ -1,5 +1,5 @@
 import { $ } from 'bun';
-import { getCachedTools } from './detect-tools.js';
+import { getCachedTools, toolCommand } from './detect-tools.js';
 import * as path from 'path';
 import * as fs from 'fs/promises';
 
@@ -8,19 +8,83 @@ export interface OperationResult {
   error?: string;
 }
 
-export async function copyFiles(
+export interface CopyOptions {
+  /** Replace items that already exist at the destination. Off by default. */
+  overwrite?: boolean;
+}
+
+export interface CopyResult extends OperationResult {
+  /**
+   * Set when the copy was refused because these destination paths already
+   * exist. Nothing was copied; retry with `{ overwrite: true }` to replace them.
+   */
+  conflicts?: string[];
+}
+
+/**
+ * Where each source would land in `destination`, and which of those landing
+ * spots are taken: an existing file or directory, or a second source with the
+ * same name (two tagged `notes.txt` from different directories).
+ */
+async function findCopyConflicts(
   sources: string[],
   destination: string
-): Promise<OperationResult> {
+): Promise<{ conflicts: string[]; sameAsSource: string | null; duplicateName: string | null }> {
+  const conflicts: string[] = [];
+  const seen = new Set<string>();
+  for (const src of sources) {
+    const name = path.basename(src);
+    const destPath = path.join(destination, name);
+    if (seen.has(name)) return { conflicts, sameAsSource: null, duplicateName: name };
+    seen.add(name);
+    if (path.resolve(destPath) === path.resolve(src)) {
+      return { conflicts, sameAsSource: src, duplicateName: null };
+    }
+    if (await pathExists(destPath)) conflicts.push(destPath);
+  }
+  return { conflicts, sameAsSource: null, duplicateName: null };
+}
+
+/** lstat-based existence: a dangling symlink counts as existing. */
+async function pathExists(p: string): Promise<boolean> {
+  try {
+    await fs.lstat(p);
+    return true;
+  } catch (err: any) {
+    if (err?.code === 'ENOENT') return false;
+    throw err;
+  }
+}
+
+export async function copyFiles(
+  sources: string[],
+  destination: string,
+  options: CopyOptions = {}
+): Promise<CopyResult> {
   try {
     const tools = getCachedTools();
+
+    const check = await findCopyConflicts(sources, destination);
+    if (check.duplicateName) {
+      return { success: false, error: `Two items would both be copied as ${check.duplicateName}` };
+    }
+    if (check.sameAsSource) {
+      return { success: false, error: `Source and destination are the same: ${check.sameAsSource}` };
+    }
+    if (check.conflicts.length > 0 && !options.overwrite) {
+      return {
+        success: false,
+        error: `${check.conflicts.length} item(s) already exist in ${destination}`,
+        conflicts: check.conflicts,
+      };
+    }
 
     // Ensure destination directory exists
     await fs.mkdir(destination, { recursive: true });
 
     for (const src of sources) {
       if (tools?.rsync) {
-        const result = await $`rsync -a ${src} ${destination}/`.quiet();
+        const result = await $`${toolCommand('rsync')} -a --ignore-times ${src} ${destination}/`.quiet().nothrow();
         if (result.exitCode !== 0) {
           return { success: false, error: `rsync failed for ${src}` };
         }
@@ -29,7 +93,9 @@ export async function copyFiles(
         const destPath = path.join(destination, path.basename(src));
         const stat = await fs.lstat(src);
         if (stat.isDirectory()) {
-          const result = await $`cp -R ${src} ${destPath}`.quiet();
+          // `cp -R a dest/a` nests into dest/a/a when dest/a exists, so copy
+          // the directory's contents ("a/.") instead.
+          const result = await $`cp -R ${src + '/.'} ${destPath}`.quiet().nothrow();
           if (result.exitCode !== 0) {
             return { success: false, error: `cp failed for ${src}` };
           }
@@ -99,7 +165,7 @@ export async function moveFiles(
       }
     }
 
-    const copyResult = await copyFiles(sources, destination);
+    const copyResult = await copyFiles(sources, destination, { overwrite: false });
     if (!copyResult.success) return copyResult;
 
     for (const move of moves) {
@@ -129,7 +195,7 @@ export async function deleteFiles(
     }
 
     for (const src of sources) {
-      const result = await $`trash ${src}`.quiet().nothrow();
+      const result = await $`${toolCommand('trash')} ${src}`.quiet().nothrow();
       if (result.exitCode !== 0) {
         return {
           success: false,
@@ -160,7 +226,7 @@ export async function pruneDirectory(
       };
     }
 
-    const result = await $`trash ${dirPath}`.quiet().nothrow();
+    const result = await $`${toolCommand('trash')} ${dirPath}`.quiet().nothrow();
     if (result.exitCode !== 0) {
       return { success: false, error: `trash failed for ${dirPath}` };
     }
@@ -171,23 +237,46 @@ export async function pruneDirectory(
   }
 }
 
+/** A new name typed by the user must be a plain name, never a path. */
+function invalidNameReason(name: string): string | null {
+  if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) {
+    return 'must be a file name, not a path';
+  }
+  return null;
+}
+
+/**
+ * True when `target` exists and is not `src` itself. On a case-insensitive
+ * volume (the macOS default) `a.txt` -> `A.txt` finds the source under the
+ * new name; that is a case change, not a collision.
+ */
+async function isTakenByAnotherFile(src: string, target: string): Promise<boolean> {
+  let targetStat;
+  try {
+    targetStat = await fs.lstat(target);
+  } catch (err: any) {
+    if (err?.code === 'ENOENT') return false;
+    throw err;
+  }
+  const srcStat = await fs.lstat(src);
+  return !(targetStat.ino === srcStat.ino && targetStat.dev === srcStat.dev);
+}
+
 export async function renameFile(
   oldPath: string,
   newName: string
 ): Promise<OperationResult> {
   try {
-    if (
-      !newName ||
-      newName === '.' ||
-      newName === '..' ||
-      newName.includes('/') ||
-      newName.includes('\\')
-    ) {
+    if (invalidNameReason(newName)) {
       return { success: false, error: 'Rename must be a file name, not a path' };
     }
 
     const dir = path.dirname(oldPath);
     const newPath = path.join(dir, newName);
+    // fs.rename silently replaces an existing file; a rename never should.
+    if (await isTakenByAnotherFile(oldPath, newPath)) {
+      return { success: false, error: `${newName} already exists` };
+    }
     await fs.rename(oldPath, newPath);
     return { success: true };
   } catch (err: any) {
@@ -249,6 +338,16 @@ export async function setFilePermissions(
   }
 }
 
+/**
+ * Renames each file whose name matches `fromPattern` (a `*` glob, case
+ * insensitive) to `toPattern`, where each `*` takes the text the matching `*`
+ * captured: `*.txt` -> `*.md`.
+ *
+ * Every new name is worked out and checked before anything is renamed. A
+ * rename that would leave the directory, replace a file that exists, or give
+ * two files the same name is reported in `errors` and skipped, so a pattern
+ * like `*.txt` -> `notes.txt` can never collapse several files into one.
+ */
 export async function patternRename(
   files: string[],
   fromPattern: string,
@@ -263,41 +362,76 @@ export async function patternRename(
     .replace(/\*/g, '(.*)');
   const fromRegex = new RegExp(`^${fromEscaped}$`, 'i');
 
+  type Plan = { src: string; dest: string; fileName: string; newName: string };
+  const plans: Plan[] = [];
+
   for (const filePath of files) {
     const fileName = path.basename(filePath);
     const match = fileName.match(fromRegex);
     if (!match) continue;
 
     // Build new name by substituting captured groups into toPattern
-    let newName = toPattern;
     let captureIdx = 1;
     let pos = 0;
-    let result = '';
-    for (let i = 0; i < newName.length; i++) {
-      if (newName[i] === '*' && captureIdx < match.length) {
-        result += newName.slice(pos, i) + match[captureIdx];
+    let newName = '';
+    for (let i = 0; i < toPattern.length; i++) {
+      if (toPattern[i] === '*' && captureIdx < match.length) {
+        newName += toPattern.slice(pos, i) + match[captureIdx];
         captureIdx++;
         pos = i + 1;
       }
     }
-    result += newName.slice(pos);
+    newName += toPattern.slice(pos);
 
+    if (newName === fileName) continue;
+    if (invalidNameReason(newName)) {
+      errors.push(`${fileName}: new name "${newName}" is not a plain file name`);
+      continue;
+    }
+    plans.push({ src: filePath, dest: path.join(path.dirname(filePath), newName), fileName, newName });
+  }
+
+  // Two files bound for the same new path: rename neither.
+  const destCount = new Map<string, number>();
+  for (const p of plans) destCount.set(p.dest, (destCount.get(p.dest) ?? 0) + 1);
+
+  for (const plan of plans) {
+    if ((destCount.get(plan.dest) ?? 0) > 1) {
+      errors.push(`${plan.fileName}: more than one file would be renamed to ${plan.newName}`);
+      continue;
+    }
     try {
-      const dir = path.dirname(filePath);
-      const newPath = path.join(dir, result);
-      await fs.rename(filePath, newPath);
+      if (await isTakenByAnotherFile(plan.src, plan.dest)) {
+        errors.push(`${plan.fileName}: ${plan.newName} already exists`);
+        continue;
+      }
+      await fs.rename(plan.src, plan.dest);
       renamed++;
     } catch (err: any) {
-      errors.push(`${fileName}: ${err.message}`);
+      errors.push(`${plan.fileName}: ${err.message}`);
     }
   }
 
   return { success: errors.length === 0, renamed, errors };
 }
 
+/**
+ * The command line for the user's editor: $VISUAL, then $EDITOR, then `vi`.
+ * The variable may carry arguments (`code --wait`, `subl -w`); they are split
+ * on whitespace, with simple single or double quotes around a part that
+ * contains spaces (`"/Applications/My Editor.app/x" -w`).
+ */
+export function editorCommand(env: Record<string, string | undefined> = process.env): string[] {
+  const raw = (env.VISUAL || env.EDITOR || '').trim() || 'vi';
+  const parts: string[] = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw)) !== null) parts.push(m[1] ?? m[2] ?? m[3]);
+  return parts;
+}
+
 export async function openInEditor(filePath: string): Promise<void> {
-  const editor = process.env.EDITOR || 'vim';
-  const proc = Bun.spawn([editor, filePath], {
+  const proc = Bun.spawn([...editorCommand(), filePath], {
     stdin: 'inherit',
     stdout: 'inherit',
     stderr: 'inherit',
