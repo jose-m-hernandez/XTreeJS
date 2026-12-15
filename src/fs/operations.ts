@@ -2,6 +2,8 @@ import { $ } from 'bun';
 import { getCachedTools, toolCommand } from './detect-tools.js';
 import * as path from 'path';
 import * as fs from 'fs/promises';
+import { constants as fsConstants } from 'fs';
+import { randomUUID } from 'crypto';
 
 export interface OperationResult {
   success: boolean;
@@ -11,6 +13,8 @@ export interface OperationResult {
 export interface CopyOptions {
   /** Replace items that already exist at the destination. Off by default. */
   overwrite?: boolean;
+  /** Replace only these destination paths: the ones the user was asked about. */
+  replace?: string[];
 }
 
 export interface CopyResult extends OperationResult {
@@ -22,32 +26,48 @@ export interface CopyResult extends OperationResult {
 }
 
 /**
+ * Why these sources can't share one folder, or null. Names that differ only in
+ * letter case or in how an accent is encoded are one file on a case-insensitive
+ * disk (the macOS default), so they are refused everywhere.
+ */
+function nameClash(sources: string[]): string | null {
+  const seen = new Map<string, string>();
+  for (const src of sources) {
+    const name = path.basename(src);
+    const folded = name.normalize('NFC').toUpperCase().toLowerCase();
+    const other = seen.get(folded);
+    if (other === name) return `Two items would both be named ${name}`;
+    if (other !== undefined) {
+      return `${other} and ${name} differ only in letter case or accent form; a case-insensitive disk would keep one. Nothing was changed: rename one, or use separate folders.`;
+    }
+    seen.set(folded, name);
+  }
+  return null;
+}
+
+/**
  * Where each source would land in `destination`, and which of those landing
- * spots are taken: an existing file or directory, or a second source with the
- * same name (two tagged `notes.txt` from different directories).
+ * spots are taken by an existing file or directory.
  */
 async function findCopyConflicts(
   sources: string[],
   destination: string
-): Promise<{ conflicts: string[]; sameAsSource: string | null; duplicateName: string | null }> {
+): Promise<{ conflicts: string[]; sameAsSource: string | null }> {
   const conflicts: string[] = [];
-  const seen = new Set<string>();
   // Compare real paths so a symlinked folder can't hide that the destination
   // is the source's own folder, or inside a folder being copied.
   const realDest = await realPathOrResolved(destination);
   for (const src of sources) {
     const name = path.basename(src);
     const destPath = path.join(destination, name);
-    if (seen.has(name)) return { conflicts, sameAsSource: null, duplicateName: name };
-    seen.add(name);
     const realSrc = path.join(await realPathOrResolved(path.dirname(src)), name);
     const destInsideSrc = realDest === realSrc || realDest.startsWith(realSrc + path.sep);
     if (path.join(realDest, name) === realSrc || destInsideSrc) {
-      return { conflicts, sameAsSource: src, duplicateName: null };
+      return { conflicts, sameAsSource: src };
     }
     if (await pathExists(destPath)) conflicts.push(destPath);
   }
-  return { conflicts, sameAsSource: null, duplicateName: null };
+  return { conflicts, sameAsSource: null };
 }
 
 /** fs.realpath, or the plain resolved path when it doesn't exist yet. */
@@ -78,18 +98,22 @@ export async function copyFiles(
   try {
     const tools = getCachedTools();
 
+    const clash = nameClash(sources);
+    if (clash) return { success: false, error: clash };
     const check = await findCopyConflicts(sources, destination);
-    if (check.duplicateName) {
-      return { success: false, error: `Two items would both be copied as ${check.duplicateName}` };
-    }
     if (check.sameAsSource) {
       return { success: false, error: `Can't copy ${check.sameAsSource} onto or into itself` };
     }
-    if (check.conflicts.length > 0 && !options.overwrite) {
+    const approved = new Set(options.replace);
+    const mayReplace = (p: string) => options.overwrite === true || approved.has(p);
+    const refused = check.conflicts.filter((c) => !mayReplace(c));
+    if (refused.length > 0) {
       return {
         success: false,
-        error: `${check.conflicts.length} item(s) already exist in ${destination}`,
-        conflicts: check.conflicts,
+        error: options.replace
+          ? `${refused.map((c) => path.basename(c)).join(', ')} appeared in ${destination} after you were asked. Nothing was copied; copy again to be asked about it.`
+          : `${refused.length} item(s) already exist in ${destination}`,
+        conflicts: refused,
       };
     }
 
@@ -97,13 +121,18 @@ export async function copyFiles(
     await fs.mkdir(destination, { recursive: true });
 
     for (const src of sources) {
+      // Look again right before writing: the preflight can be out of date.
+      const destPath = path.join(destination, path.basename(src));
+      if (!mayReplace(destPath) && (await pathExists(destPath))) {
+        return { success: false, error: `${destPath} appeared during the copy; it was not replaced` };
+      }
       if (tools?.rsync) {
         const result = await $`${toolCommand('rsync')} -a --ignore-times ${src} ${destination}/`.quiet().nothrow();
         if (result.exitCode !== 0) {
           return { success: false, error: `rsync failed for ${src}` };
         }
       } else {
-        const error = await copyEntryNoFollow(src, path.join(destination, path.basename(src)));
+        const error = await copyEntryNoFollow(src, destPath);
         if (error) return { success: false, error };
       }
     }
@@ -119,7 +148,9 @@ export async function copyFiles(
  * is removed and replaced, never written through: `cp` and `fs.copyFile`
  * both open an existing destination and follow it, so replacing a file
  * whose name in `dest` is a link would overwrite the link's target outside
- * the destination. A directory is never replaced by a file or the other way
+ * the destination. A file is written beside `dest` and renamed over it, so a
+ * hard link at `dest` is replaced without changing the file's other links.
+ * A directory is never replaced by a file or the other way
  * round; that returns an error instead. Returns an error message, or null.
  */
 async function copyEntryNoFollow(src: string, dest: string): Promise<string | null> {
@@ -146,8 +177,15 @@ async function copyEntryNoFollow(src: string, dest: string): Promise<string | nu
   } else if (srcStat.isSymbolicLink()) {
     await fs.symlink(await fs.readlink(src), dest);
   } else {
-    await fs.copyFile(src, dest);
-    await fs.chmod(dest, srcStat.mode & 0o7777);
+    const part = path.join(path.dirname(dest), `.xtree-copy-${randomUUID()}`);
+    try {
+      await fs.copyFile(src, part, fsConstants.COPYFILE_EXCL);
+      await fs.chmod(part, srcStat.mode & 0o7777);
+      await fs.rename(part, dest);
+    } catch (err) {
+      await fs.unlink(part).catch(() => {});
+      throw err;
+    }
   }
   return null;
 }
@@ -159,19 +197,15 @@ export async function moveFiles(
   type MovePlan = { src: string; destPath: string; isDirectory: boolean };
 
   try {
+    const clash = nameClash(sources);
+    if (clash) return { success: false, error: clash };
+
     await fs.mkdir(destination, { recursive: true });
     const moves: MovePlan[] = [];
-    const destinationNames = new Set<string>();
 
     for (const src of sources) {
       const destPath = path.join(destination, path.basename(src));
       const stat = await fs.lstat(src);
-      const destName = path.basename(src);
-
-      if (destinationNames.has(destName)) {
-        return { success: false, error: `Duplicate destination name: ${destName}` };
-      }
-      destinationNames.add(destName);
 
       try {
         await fs.lstat(destPath);
@@ -186,6 +220,10 @@ export async function moveFiles(
     const moved: MovePlan[] = [];
     try {
       for (const move of moves) {
+        // rename() replaces silently, so look again right before it.
+        if (await pathExists(move.destPath)) {
+          throw new Error(`Destination already exists: ${move.destPath}`);
+        }
         await fs.rename(move.src, move.destPath);
         moved.push(move);
       }

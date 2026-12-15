@@ -57,7 +57,7 @@ To add a key: add a row to `keymap.ts`, implement the action in `commands.ts` (a
 |---|---|---|
 | List a directory | `readdir` + `lstat` with 32 in flight (`fs/list.ts`) | (no tool) |
 | Build the tree | `readdir` with file types, stat only symlinks (`state/tree-state.ts`) | (no tool) |
-| Copy | `rsync -a --ignore-times` | built-in recursive copy that replaces symlinks instead of following them |
+| Copy | `rsync -a --ignore-times` | built-in recursive copy that replaces symlinks instead of following them and renames each new file into place |
 | Move | `fs.rename`; across disks, copy then remove | same, with the built-in copy |
 | Delete, prune | `trash` | **Refuses.** No fallback to `rm`. |
 | View | `bat` for highlighting, `chafa` for images | plain text, a file-info page |
@@ -70,10 +70,10 @@ Earlier versions listed directories with `fd`. That was dropped: `fd` hides dotf
 
 ## Safety invariants
 
-These are the promises a file manager has to keep. Each has tests in `tests/fs/operations.test.ts` or `tests/fs/dedupe.test.ts`.
+These are the promises a file manager has to keep. Each has tests in `tests/fs/operations.test.ts`, `tests/fs/dedupe.test.ts` or `tests/app/data-loss.test.ts`.
 
 - **Nothing destructive without the trash.** Delete and prune require `trash`; prune also asks twice.
-- **Nothing is silently replaced.** `copyFiles` checks the destination first and returns the conflicts, and the app asks before retrying with `overwrite`, saying when a folder will be merged rather than replaced (`app/copy-flow.ts`). It also refuses two sources with the same name and copying an item onto or into itself (comparing real paths, so a symlinked folder can't hide it), and a symlink at the destination is replaced, never written through to its target. `renameFile` refuses a name taken by another file (a case-only rename on macOS is allowed, because it is the same inode; a rename onto a hard link of the same file is refused, because it would change nothing). `patternRename` plans every new name before touching anything and skips names that collide with each other or with existing files, or that contain a path separator. `executeMergePlan` copies with `COPYFILE_EXCL`.
+- **Nothing is silently replaced.** `copyFiles` checks the destination first and returns the conflicts, and the app asks before retrying with `replace` set to exactly those paths, saying when a folder will be merged rather than replaced (`app/copy-flow.ts`). Copy and move look again right before writing each item. They also refuse two sources whose names are one file on a case-insensitive disk (equal after Unicode normalization and case folding) and copying an item onto or into itself (comparing real paths, so a symlinked folder can't hide it), and a symlink at the destination is replaced, never written through to its target. The built-in copy writes a file beside its destination and renames it into place, so other hard links keep their content. `renameFile` refuses a name taken by another file (a case-only rename on macOS is allowed, because it is the same inode; a rename onto a hard link of the same file is refused, because it would change nothing). `patternRename` plans every new name before touching anything and skips names that collide with each other or with existing files, or that contain a path separator. `executeMergePlan` copies with `COPYFILE_EXCL`. `compareManifests` never calls a tree redundant while it holds symlinks or special files, which `scanTree` records but does not read.
 - **Names are data**, both on screen (escaped) and in shell commands (Bun's `$` passes arguments without a shell).
 
 ## State

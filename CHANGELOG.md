@@ -34,6 +34,12 @@ The format is based on Keep a Changelog and follows semantic versioning.
 
 ### Fixed
 
+- Copying or moving two items whose names differ only in letter case or accent form (`Image`, `image`) into one folder left one file on a case-insensitive disk, and a move lost the other. Both are now refused, on every disk.
+- A yes to the copy question also replaced files that appeared at the destination while it was open. It now covers only what the question was about, and copy and move look again right before writing each item.
+- Without `rsync`, replacing a file that had other hard links changed those files too. The new content is now written beside it and renamed over it.
+- The confirm box cut off long questions along with their `y`/`n` instructions. It now grows to fit, keeps the instructions visible, and the copy question names five items and counts the rest.
+- `dedupe compare` could call a folder safe to discard when it held symlinks or special files, which are not compared. It now lists them, does not say so, and exits 1.
+- `bun run demo` and `bun run screenshots` deleted files a person had added to the demo folder. They now refuse and name them.
 - Copy silently replaced files of the same name at the destination. It now lists them and asks before replacing; it refuses two tagged items with the same name and a copy onto itself. With `rsync`, a replaced file of the same size and modification second was skipped; without `rsync`, copying a directory into one that already had it nested it one level deeper instead of merging.
 - Without `rsync`, replacing a destination item that was a symlink (or merging into a directory that held symlinks) wrote through the link to its target, which could be outside the destination. The fallback copy is now built in and replaces links instead of following them.
 - Rename replaced an existing file of the new name. It now refuses (a case-only rename on macOS still works). Renaming a file onto a hard link of itself reported success and changed nothing; it is now refused too.

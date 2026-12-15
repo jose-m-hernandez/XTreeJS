@@ -16,8 +16,9 @@ const USAGE = `Usage:
   xtree dedupe compare <dirA> <dirB>
       Compare two directory trees by content hash (ignoring .DS_Store,
       AppleDouble ._* files, and thumbs.db). Reports paths unique to each
-      side and any path present in both with conflicting content. Exits
-      with status 1 if dirA is NOT a redundant subset of dirB, 0 otherwise.
+      side and any path present in both with conflicting content. Symlinks
+      and special files are not compared. Exits with status 1 if dirA is NOT
+      a redundant subset of dirB, or holds any of those, and 0 otherwise.
 
   xtree dedupe merge <destDir> <sourceDir> [<sourceDir> ...]
       Merge two or more directory trees into <destDir>, deduplicating any

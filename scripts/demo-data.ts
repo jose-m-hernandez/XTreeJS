@@ -10,6 +10,7 @@
 // Then try it: `bun run src/index.ts /tmp/xtreejs-demo/projects/pixel-garden`.
 
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
 export const DEFAULT_DEMO_ROOT = '/tmp/xtreejs-demo';
@@ -121,18 +122,55 @@ function stampDirs(root: string, when: Date): void {
   fs.utimesSync(root, when, when);
 }
 
+/** Paths under `dir` that a fresh build (`fresh`) does not have. */
+function addedPaths(dir: string, fresh: string, prefix = ''): string[] {
+  const added: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === '.DS_Store') continue; // Finder writes these on its own
+    const rel = path.join(prefix, entry.name);
+    const twin = path.join(fresh, entry.name);
+    const twinStat = fs.lstatSync(twin, { throwIfNoEntry: false });
+    if (!twinStat || entry.isSymbolicLink() || entry.isDirectory() !== twinStat.isDirectory()) {
+      added.push(rel);
+    } else if (entry.isDirectory()) {
+      added.push(...addedPaths(path.join(dir, entry.name), twin, rel));
+    }
+  }
+  return added;
+}
+
 /**
- * Builds the demo under `base` and returns its main paths. Anything already
- * at `base` is removed first, so refuse anything that doesn't look like ours.
+ * Builds the demo under `base` and returns its main paths. An earlier demo at
+ * `base` is rebuilt, but not one that holds anything the demo didn't create.
  */
 export function buildDemo(base: string = DEFAULT_DEMO_ROOT): { projects: string; game: string; backups: string } {
-  const marker = path.join(base, '.xtreejs-demo');
-  if (fs.existsSync(base) && !fs.existsSync(marker)) {
-    throw new Error(`${base} exists and is not an XTreeJS demo directory; refusing to replace it`);
+  if (fs.existsSync(base)) {
+    if (!fs.existsSync(path.join(base, '.xtreejs-demo'))) {
+      throw new Error(`${base} exists and is not an XTreeJS demo directory; refusing to replace it`);
+    }
+    const fresh = fs.mkdtempSync(path.join(os.tmpdir(), 'xtreejs-demo-check-'));
+    let added: string[];
+    try {
+      writeDemo(fresh);
+      added = addedPaths(base, fresh);
+    } finally {
+      fs.rmSync(fresh, { recursive: true, force: true });
+    }
+    if (added.length > 0) {
+      const more = added.length > 5 ? `, and ${added.length - 5} more` : '';
+      throw new Error(
+        `${base} holds items the demo did not create (${added.slice(0, 5).join(', ')}${more}). ` +
+          'Nothing was changed: move them elsewhere, then run this again.'
+      );
+    }
+    fs.rmSync(base, { recursive: true, force: true });
   }
-  fs.rmSync(base, { recursive: true, force: true });
+  return writeDemo(base);
+}
+
+function writeDemo(base: string): { projects: string; game: string; backups: string } {
   fs.mkdirSync(base, { recursive: true });
-  fs.writeFileSync(marker, 'Created by scripts/demo-data.ts. Safe to delete.\n');
+  fs.writeFileSync(path.join(base, '.xtreejs-demo'), 'Created by scripts/demo-data.ts. Safe to delete.\n');
 
   const projects = path.join(base, 'projects');
   const game = path.join(projects, 'pixel-garden');

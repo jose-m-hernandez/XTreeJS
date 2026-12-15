@@ -32,13 +32,16 @@ export async function hashFile(filePath: string): Promise<string> {
 }
 
 // relative path -> sha256 content hash
-export type FileManifest = Map<string, string>;
+export interface FileManifest extends Map<string, string> {
+  /** symlinks and special files found in the tree and not read */
+  skipped: string[];
+}
 
 export async function scanTree(
   root: string,
   isJunk: JunkPredicate = isJunkFile
 ): Promise<FileManifest> {
-  const manifest: FileManifest = new Map();
+  const manifest: FileManifest = Object.assign(new Map<string, string>(), { skipped: [] as string[] });
 
   async function walk(dir: string): Promise<void> {
     const entries = await fs.readdir(dir, { withFileTypes: true });
@@ -50,6 +53,8 @@ export async function scanTree(
       } else if (entry.isFile()) {
         const rel = path.relative(root, full);
         manifest.set(rel, await hashFile(full));
+      } else {
+        manifest.skipped.push(path.relative(root, full));
       }
     }
   }
@@ -67,6 +72,8 @@ export interface TreeComparison {
   identical: string[];
   /** paths present in both, but content differs -- needs a human decision */
   conflicts: string[];
+  /** symlinks and special files in A, which were not compared */
+  notCompared: string[];
 }
 
 export function compareManifests(a: FileManifest, b: FileManifest): TreeComparison {
@@ -90,12 +97,17 @@ export function compareManifests(a: FileManifest, b: FileManifest): TreeComparis
   onlyInB.sort();
   identical.sort();
   conflicts.sort();
-  return { onlyInA, onlyInB, identical, conflicts };
+  const notCompared = [...a.skipped].sort();
+  return { onlyInA, onlyInB, identical, conflicts, notCompared };
 }
 
 /** Is `a` a subset of `b` -- i.e. safe to discard `a` outright? */
 export function isRedundant(comparison: TreeComparison): boolean {
-  return comparison.onlyInA.length === 0 && comparison.conflicts.length === 0;
+  return (
+    comparison.onlyInA.length === 0 &&
+    comparison.conflicts.length === 0 &&
+    comparison.notCompared.length === 0
+  );
 }
 
 // Shared by the CLI and the TUI report pane so both surfaces describe a
@@ -114,12 +126,19 @@ export function formatComparisonLines(
   for (const rel of cmp.onlyInB) lines.push(`    ${rel}`);
   lines.push(`  conflicts (same path, different content): ${cmp.conflicts.length}`);
   for (const rel of cmp.conflicts) lines.push(`    ${rel}`);
+  const skipped = cmp.notCompared.length;
+  if (skipped > 0) {
+    lines.push(`  not compared in ${labelA} (symlinks and special files): ${skipped}`);
+    for (const rel of cmp.notCompared) lines.push(`    ${rel}`);
+  }
   lines.push('');
-  lines.push(
-    isRedundant(cmp)
-      ? `${labelA} is a redundant subset of ${labelB} -- safe to discard ${labelA}.`
-      : `${labelA} has content not present in ${labelB} -- do not discard without reviewing the differences above.`
-  );
+  if (cmp.onlyInA.length > 0 || cmp.conflicts.length > 0) {
+    lines.push(`${labelA} has content not present in ${labelB} -- do not discard without reviewing the differences above.`);
+  } else if (skipped > 0) {
+    lines.push(`${labelA} holds ${skipped} item(s) that were not compared -- do not discard without reviewing them.`);
+  } else {
+    lines.push(`${labelA} is a redundant subset of ${labelB} -- safe to discard ${labelA}.`);
+  }
   return lines;
 }
 
