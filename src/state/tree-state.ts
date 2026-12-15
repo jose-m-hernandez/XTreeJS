@@ -125,7 +125,13 @@ export function flattenTree(node: TreeNode): TreeNode[] {
   return result;
 }
 
-export async function createTreeState(startPath: string): Promise<TreeState> {
+/**
+ * Builds the tree, rooted at the volume root (`/`) by default as in XTree,
+ * expanded down to `startPath`. `rootPath` roots it somewhere else instead;
+ * `startPath` must be inside it. The README screenshots use this to show only
+ * their demo directory.
+ */
+export async function createTreeState(startPath: string, rootPath?: string): Promise<TreeState> {
   // Resolve symlinks so the path matches real filesystem entries
   let resolvedPath: string;
   try {
@@ -135,7 +141,9 @@ export async function createTreeState(startPath: string): Promise<TreeState> {
   }
 
   // Root the tree at the volume root, then expand down to startPath
-  const volumeRoot = path.parse(resolvedPath).root; // '/' on macOS/Linux
+  const volumeRoot = rootPath
+    ? await fs.realpath(rootPath).catch(() => rootPath)
+    : path.parse(resolvedPath).root; // '/' on macOS/Linux
   const root = await createTreeNode(volumeRoot, 0, true);
   root.expanded = false;
   await expandNode(root);

@@ -37,10 +37,11 @@ export type Lister = typeof listDirectory;
 export async function createPanel(
   screen: blessed.Widgets.Screen,
   startPath: string,
-  lister: Lister = listDirectory
+  lister: Lister = listDirectory,
+  treeRoot?: string
 ): Promise<Panel> {
   const state = createAppState(startPath);
-  const treeState = await createTreeState(startPath);
+  const treeState = await createTreeState(startPath, treeRoot);
 
   const treePane = createTreePane(screen);
   const filePane = createFilePane(screen);
