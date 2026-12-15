@@ -25,6 +25,11 @@ describe('parseCliArgs', () => {
   test('--help and --version are answered without the TUI', () => {
     expect(parseCliArgs(['--help'], tmp).kind).toBe('help');
     expect(parseCliArgs(['-h'], tmp).kind).toBe('help');
+  });
+
+  test('a folder named help is opened, not read as asking for help', () => {
+    fs.mkdirSync(path.join(tmp, 'help'));
+    expect(parseCliArgs(['help'], tmp)).toEqual({ kind: 'browse', startPath: path.join(tmp, 'help') });
     expect(parseCliArgs(['--version'], tmp).kind).toBe('version');
   });
 

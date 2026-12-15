@@ -317,6 +317,17 @@ describe('renameFile never replaces an existing file', () => {
   });
 });
 
+describe('renameFile onto a hard link of itself', () => {
+  test('is refused instead of reporting a rename that changed nothing', async () => {
+    const original = path.join(SRC_DIR, 'file1.txt');
+    await fs.link(original, path.join(SRC_DIR, 'alias.txt'));
+    const result = await renameFile(original, 'alias.txt');
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('already exists');
+    expect((await fs.readdir(SRC_DIR)).sort()).toEqual(['alias.txt', 'file1.txt', 'file2.txt', 'subdir']);
+  });
+});
+
 describe('patternRename never collapses or loses files', () => {
   test('two files bound for the same name: neither is renamed', async () => {
     const files = [path.join(SRC_DIR, 'file1.txt'), path.join(SRC_DIR, 'file2.txt')];
@@ -427,10 +438,26 @@ describe('copyFiles asks before replacing', () => {
     expect(await fs.readdir(DST_DIR)).toEqual([]);
   });
 
+  test('copying onto itself through a symlinked folder is refused', async () => {
+    const linkToSrc = path.join(TEST_DIR, 'src-link');
+    await fs.symlink(SRC_DIR, linkToSrc);
+    const result = await copyFiles([path.join(SRC_DIR, 'file1.txt')], linkToSrc, { overwrite: true });
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('itself');
+    await expect(fs.readFile(path.join(SRC_DIR, 'file1.txt'), 'utf-8')).resolves.toBe('content1');
+  });
+
+  test('copying a folder into itself is refused', async () => {
+    const result = await copyFiles([SRC_DIR], path.join(SRC_DIR, 'subdir'), { overwrite: true });
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('itself');
+    expect(await fs.readdir(path.join(SRC_DIR, 'subdir'))).toEqual(['nested.txt']);
+  });
+
   test('copying a file onto itself is refused', async () => {
     const result = await copyFiles([path.join(SRC_DIR, 'file1.txt')], SRC_DIR, { overwrite: true });
     expect(result.success).toBe(false);
-    expect(result.error).toContain('same');
+    expect(result.error).toContain('itself');
     await expect(fs.readFile(path.join(SRC_DIR, 'file1.txt'), 'utf-8')).resolves.toBe('content1');
   });
 });

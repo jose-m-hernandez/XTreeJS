@@ -66,7 +66,7 @@ It exits 0 when the first tree is safe to discard and 1 when it is not, so it wo
 A file manager earns trust by never surprising you. These hold everywhere, and each one has tests:
 
 - **Delete and prune use your system trash.** With no `trash` command installed they refuse to run; there is no fallback to a permanent delete. Prune asks twice.
-- **Nothing is silently replaced.** Copy asks before replacing anything at the destination. Move, rename and pattern rename refuse to land on a name that exists, and a pattern rename that would give two files the same name renames neither. `dedupe merge` never overwrites a file already in the destination.
+- **Nothing is silently replaced.** Copy asks before replacing anything at the destination, and says when a folder of the same name will be merged into rather than replaced. Move, rename and pattern rename refuse to land on a name that exists, and a pattern rename that would give two files the same name renames neither. `dedupe merge` never overwrites a file already in the destination.
 - **Names are data.** A file called `{bold}x.txt` is shown as exactly that, never read as screen markup.
 
 ## Keys

@@ -11,7 +11,8 @@ src/
 ├── index.ts          entry: parse the command line, then start the app or the dedupe CLI
 ├── cli/              args.ts (--help, --version, errors) and dedupe-cli.ts (compare, merge)
 ├── app/              App (one screen, one panel, refreshUI), Panel (a tree plus its file list),
-│                     commands.ts (every on* action the keymap can call)
+│                     commands.ts (every on* action the keymap can call),
+│                     copy-flow.ts (copy's ask-before-replacing step, testable without a screen)
 ├── tui/              neo-blessed widgets and the input path:
 │                     key-router.ts  the one keypress listener and the modal layer stack
 │                     keymap.ts      normal-mode bindings as a data table
@@ -72,7 +73,7 @@ Earlier versions listed directories with `fd`. That was dropped: `fd` hides dotf
 These are the promises a file manager has to keep. Each has tests in `tests/fs/operations.test.ts` or `tests/fs/dedupe.test.ts`.
 
 - **Nothing destructive without the trash.** Delete and prune require `trash`; prune also asks twice.
-- **Nothing is silently replaced.** `copyFiles` checks the destination first and returns the conflicts, and the app asks before retrying with `overwrite`. It also refuses two sources with the same name and copying a directory onto itself, and a symlink at the destination is replaced, never written through to its target. `renameFile` refuses a name taken by another file (a case-only rename on macOS is allowed, because it is the same inode). `patternRename` plans every new name before touching anything and skips names that collide with each other or with existing files, or that contain a path separator. `executeMergePlan` copies with `COPYFILE_EXCL`.
+- **Nothing is silently replaced.** `copyFiles` checks the destination first and returns the conflicts, and the app asks before retrying with `overwrite`, saying when a folder will be merged rather than replaced (`app/copy-flow.ts`). It also refuses two sources with the same name and copying an item onto or into itself (comparing real paths, so a symlinked folder can't hide it), and a symlink at the destination is replaced, never written through to its target. `renameFile` refuses a name taken by another file (a case-only rename on macOS is allowed, because it is the same inode; a rename onto a hard link of the same file is refused, because it would change nothing). `patternRename` plans every new name before touching anything and skips names that collide with each other or with existing files, or that contain a path separator. `executeMergePlan` copies with `COPYFILE_EXCL`.
 - **Names are data**, both on screen (escaped) and in shell commands (Bun's `$` passes arguments without a shell).
 
 ## State

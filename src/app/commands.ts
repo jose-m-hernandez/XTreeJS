@@ -16,12 +16,13 @@ import { listAllFilesRecursive, matchFilespec } from '../fs/list.js';
 import { invalidateDirStats } from '../fs/dir-stats.js';
 import { viewFile } from '../fs/view.js';
 import {
-  copyFiles, moveFiles, deleteFiles, pruneDirectory,
+  moveFiles, deleteFiles, pruneDirectory,
   renameFile, makeDirectory, getFileAttributes, setFilePermissions, openInEditor,
   patternRename,
 } from '../fs/operations.js';
 import type { InputCallbacks } from '../tui/input.js';
 import { showPrompt, showConfirm, showAttributes } from '../tui/prompt.js';
+import { copyAskingFirst } from './copy-flow.js';
 import { showHelp, showQuickRef } from '../tui/help-pane.js';
 import { showTextReport, showBusyMessage } from '../tui/dedupe-pane.js';
 import { scanTree, compareManifests, formatComparisonLines } from '../fs/dedupe.js';
@@ -74,19 +75,10 @@ export function createCommands(app: App): InputCallbacks {
 
         const destDir = resolveUserPath(dest, p.state.currentPath);
         const sources = targets.map((t) => t.path);
-        let result = await copyFiles(sources, destDir);
-        if (result.conflicts) {
-          // Nothing was copied yet: ask before replacing anything.
-          const names = result.conflicts.map((c) => path.basename(c)).join(', ');
-          const replace = await showConfirm(
-            screen,
-            `${result.conflicts.length} item(s) already exist in ${destDir} (${names}). Replace them?`
-          );
-          if (!replace) {
-            app.refreshUI();
-            return;
-          }
-          result = await copyFiles(sources, destDir, { overwrite: true });
+        const result = await copyAskingFirst(sources, destDir, (q) => showConfirm(screen, q));
+        if (!result) {
+          app.refreshUI();
+          return;
         }
         await app.finishFileOperation(targets, result, 'Copy');
       },

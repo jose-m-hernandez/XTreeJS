@@ -32,17 +32,31 @@ async function findCopyConflicts(
 ): Promise<{ conflicts: string[]; sameAsSource: string | null; duplicateName: string | null }> {
   const conflicts: string[] = [];
   const seen = new Set<string>();
+  // Compare real paths so a symlinked folder can't hide that the destination
+  // is the source's own folder, or inside a folder being copied.
+  const realDest = await realPathOrResolved(destination);
   for (const src of sources) {
     const name = path.basename(src);
     const destPath = path.join(destination, name);
     if (seen.has(name)) return { conflicts, sameAsSource: null, duplicateName: name };
     seen.add(name);
-    if (path.resolve(destPath) === path.resolve(src)) {
+    const realSrc = path.join(await realPathOrResolved(path.dirname(src)), name);
+    const destInsideSrc = realDest === realSrc || realDest.startsWith(realSrc + path.sep);
+    if (path.join(realDest, name) === realSrc || destInsideSrc) {
       return { conflicts, sameAsSource: src, duplicateName: null };
     }
     if (await pathExists(destPath)) conflicts.push(destPath);
   }
   return { conflicts, sameAsSource: null, duplicateName: null };
+}
+
+/** fs.realpath, or the plain resolved path when it doesn't exist yet. */
+async function realPathOrResolved(p: string): Promise<string> {
+  try {
+    return await fs.realpath(p);
+  } catch {
+    return path.resolve(p);
+  }
 }
 
 /** lstat-based existence: a dangling symlink counts as existing. */
@@ -69,7 +83,7 @@ export async function copyFiles(
       return { success: false, error: `Two items would both be copied as ${check.duplicateName}` };
     }
     if (check.sameAsSource) {
-      return { success: false, error: `Source and destination are the same: ${check.sameAsSource}` };
+      return { success: false, error: `Can't copy ${check.sameAsSource} onto or into itself` };
     }
     if (check.conflicts.length > 0 && !options.overwrite) {
       return {
@@ -287,7 +301,15 @@ async function isTakenByAnotherFile(src: string, target: string): Promise<boolea
     throw err;
   }
   const srcStat = await fs.lstat(src);
-  return !(targetStat.ino === srcStat.ino && targetStat.dev === srcStat.dev);
+  const sameInode = targetStat.ino === srcStat.ino && targetStat.dev === srcStat.dev;
+  // Same inode under a name that differs only by case is the same directory
+  // entry on a case-insensitive disk (macOS): a case-only rename. Same inode
+  // under any other name is a hard link, and rename() between two links to
+  // one file does nothing, so treat it as taken.
+  const caseOnly =
+    path.dirname(src) === path.dirname(target) &&
+    path.basename(src).toLowerCase() === path.basename(target).toLowerCase();
+  return !(sameInode && caseOnly);
 }
 
 export async function renameFile(

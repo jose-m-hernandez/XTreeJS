@@ -23,7 +23,7 @@ export type CliAction =
 
 export function parseCliArgs(args: string[], cwd: string = process.cwd()): CliAction {
   const [first, ...rest] = args;
-  if (first === '--help' || first === '-h' || first === 'help') return { kind: 'help' };
+  if (first === '--help' || first === '-h') return { kind: 'help' };
   if (first === '--version' || first === '-v' || first === '-V') return { kind: 'version' };
   if (first === 'dedupe') return { kind: 'dedupe', args: rest };
   if (first === undefined) return { kind: 'browse', startPath: cwd };

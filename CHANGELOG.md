@@ -8,7 +8,7 @@ The format is based on Keep a Changelog and follows semantic versioning.
 
 ### Added
 
-- `xtree --help` and `xtree --version`. A start directory that doesn't exist, or isn't a directory, now prints an error and exits with status 2.
+- `xtree --help` (or `-h`) and `xtree --version`. A bare `help` is a directory name like any other. A start directory that doesn't exist, or isn't a directory, now prints an error and exits with status 2.
 - `bun run demo` builds an invented project tree with fixed dates in `/tmp/xtreejs-demo`, and `bun run screenshots` renders the README screenshots from it on a headless screen (`docs/screen-*.svg`, identical on every run). `bun run typecheck` runs `tsc --noEmit`.
 - `CLAUDE.md`, the one-line `@AGENTS.md` bridge the 0.1.1 notes described but the repository didn't have.
 
@@ -36,7 +36,9 @@ The format is based on Keep a Changelog and follows semantic versioning.
 
 - Copy silently replaced files of the same name at the destination. It now lists them and asks before replacing; it refuses two tagged items with the same name and a copy onto itself. With `rsync`, a replaced file of the same size and modification second was skipped; without `rsync`, copying a directory into one that already had it nested it one level deeper instead of merging.
 - Without `rsync`, replacing a destination item that was a symlink (or merging into a directory that held symlinks) wrote through the link to its target, which could be outside the destination. The fallback copy is now built in and replaces links instead of following them.
-- Rename replaced an existing file of the new name. It now refuses (a case-only rename on macOS still works).
+- Rename replaced an existing file of the new name. It now refuses (a case-only rename on macOS still works). Renaming a file onto a hard link of itself reported success and changed nothing; it is now refused too.
+- Copying an item onto itself through a symlinked folder, or a folder into itself, was not caught; both are refused now.
+- The copy question said "Replace them?" even when a same-named folder would be merged and keep its other files; it now says so.
 - Pattern rename could rename two files to the same name, losing one, could replace existing files, and accepted names with `/`. It now plans every name first and skips each of those with a reason.
 - `dedupe merge` could overwrite a file already in the destination; it now copies with no-overwrite.
 - The file list hid dotfiles, gitignored files and symlinks whenever `fd` was installed.
