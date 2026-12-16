@@ -489,20 +489,33 @@ describe('a file that appears inside a confirmed folder', () => {
       useRsync(rsync);
       await write('src/first', 'new first');
       await fixture();
-      // dst/box/sub/item appears on the third look at dst/box/other: the
-      // question, the check before writing, then the write itself.
+      // The copy has started once it makes the destination folder. From then
+      // on, the first look at dst/box/sub/item, before the copy writes that
+      // file, is when someone else writes it. This does not depend on how many
+      // times the copy looks at anything, or on the order readdir returns.
       const lstat = fs.lstat;
-      let looks = 0;
+      const mkdir = fs.mkdir;
+      let copying = false;
+      let wrote = false;
+      const spyMkdir = spyOn(fs, 'mkdir').mockImplementation((async (p: any, o: any) => {
+        if (String(p) === at('dst')) copying = true;
+        return mkdir(p, o);
+      }) as typeof fs.mkdir);
       const spy = spyOn(fs, 'lstat').mockImplementation((async (p: any, o: any) => {
-        if (String(p) === at('dst/box/other') && ++looks === 3) await write('dst/box/sub/item', 'someone else wrote this');
+        if (copying && !wrote && String(p) === at('dst/box/sub/item')) {
+          wrote = true;
+          await write('dst/box/sub/item', 'someone else wrote this');
+        }
         return lstat(p, o);
       }) as typeof fs.lstat);
       try {
         const result = await copyAskingFirst([at('src/first'), at('src/box')], at('dst'), async () => true);
         expect(result?.success).toBe(false);
         expect(result?.error).toContain('item');
+        expect(wrote).toBe(true);
       } finally {
         spy.mockRestore();
+        spyMkdir.mockRestore();
       }
       expect(await read('dst/first')).toBe('new first');
       expect(await read('dst/box/sub/item')).toBe('someone else wrote this');
