@@ -164,8 +164,34 @@ export function showConfirm(
       },
       label: ' Confirm ',
       tags: true,
-      content: `\n ${blessed.escape(message)}\n\n ${fg('y', Colors.valueFg)} = Yes   ${fg('n', Colors.valueFg)}/${fg('Esc', Colors.valueFg)} = No`,
     });
+    const textStyle = { bg: Colors.promptBg, fg: Colors.promptFg };
+    const text = blessed.box({
+      parent: confirmBox,
+      top: 1,
+      left: 1,
+      right: 1,
+      height: 1,
+      style: textStyle,
+      tags: true,
+      content: blessed.escape(message),
+    });
+    // The keys have their own row at the bottom, so a long message is cut
+    // short before they are.
+    blessed.box({
+      parent: confirmBox,
+      bottom: 0,
+      left: 1,
+      right: 1,
+      height: 1,
+      style: textStyle,
+      tags: true,
+      content: `${fg('y', Colors.valueFg)} = Yes   ${fg('n', Colors.valueFg)}/${fg('Esc', Colors.valueFg)} = No`,
+    });
+    // Grow to the wrapped message: two borders, blank, message, blank, keys.
+    const wanted = (text as any).getScreenLines().length + 5;
+    confirmBox.height = Math.min(screen.height as number, wanted);
+    text.height = Math.max(1, (confirmBox.height as number) - 5);
 
     screen.render();
 

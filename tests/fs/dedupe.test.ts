@@ -238,3 +238,17 @@ describe('executeMergePlan', () => {
     expect(stat.mtime.getTime()).toBe(oldTime.getTime());
   });
 });
+
+describe('executeMergePlan never replaces a file already in the destination', () => {
+  test('a clash is reported as an error and the existing file is kept', async () => {
+    await write(A_DIR, 'notes.txt', 'from a');
+    await write(B_DIR, 'notes.txt', 'from a');
+    await write(DEST_DIR, 'notes.txt', 'already here');
+    const plan = await planMerge([A_DIR, B_DIR]);
+    const result = await executeMergePlan(plan, DEST_DIR);
+    expect(result.copied).toBe(0);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toContain('notes.txt');
+    await expect(fs.readFile(path.join(DEST_DIR, 'notes.txt'), 'utf-8')).resolves.toBe('already here');
+  });
+});

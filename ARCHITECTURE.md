@@ -1,69 +1,89 @@
 # Architecture
 
-XTreeJS splits cleanly into two concerns: **how it looks and responds** (an
-off-the-shelf terminal UI framework) and **how it touches the filesystem**
-(a thin layer that shells out to best-in-class CLI tools, with native
-fallbacks). Neither layer reimplements what a mature dependency already
-does well — the app is mostly glue, wired together with an explicit
-single-key command dispatcher.
+XTreeJS has two halves: **how it looks and responds** (a terminal widget library plus a small key router) and **how it touches the filesystem** (Node's `fs` for anything fast and in-process, optional CLI tools for the jobs they do far better). The app in between is plain TypeScript objects and functions, with no framework and no store.
+
+This page is the map. Read it before changing `src/tui` or `src/fs`.
+
+## Module map
 
 ```
 src/
-├── tui/          neo-blessed widgets: screen, panes, status bar, viewer, prompts
-├── state/        plain mutable app/tree state (no framework store)
-├── fs/           shell-first filesystem layer with native fallbacks
-├── config/       defaults
-└── index.ts      command dispatcher — wires keys to state + fs + tui
+├── index.ts          entry: parse the command line, then start the app or the dedupe CLI
+├── cli/              args.ts (--help, --version, errors) and dedupe-cli.ts (compare, merge)
+├── app/              App (one screen, one panel, refreshUI), Panel (a tree plus its file list),
+│                     commands.ts (every on* action the keymap can call),
+│                     copy-flow.ts (copy's ask-before-replacing step, testable without a screen)
+├── tui/              neo-blessed widgets and the input path:
+│                     key-router.ts  the one keypress listener and the modal layer stack
+│                     keymap.ts      normal-mode bindings as a data table
+│                     input.ts       turns keymap rows into calls on InputCallbacks
+│                     tree-pane, file-pane, stats-pane, status-bar, prompt, help-pane, dedupe-pane
+│                     viewer-model (no blessed), viewer-renderer, viewer-pane (the modal shell)
+├── state/            app-state.ts (cursor, tags, sort, filespec, viewer) and tree-state.ts
+├── fs/               list, operations, view, dedupe, dir-stats, disk-stats, detect-tools
+├── util/             format, map-limit (bounded concurrency), user-path (~ and relative paths)
+├── config/           defaults.ts (palette and defaults; mostly read by tests today)
+└── types.ts          SortOrder, SortDirection
 ```
+
+The direction of imports is `index → app → tui, state, fs → util`. `fs` imports nothing from `state` or `tui`, so the filesystem layer is testable without a screen.
+
+## What happens on a key press
+
+1. `key-router.ts` holds the only `keypress` listener on the screen. If a modal layer is open (viewer, Help, quick reference, confirm, attributes, prompt, dedupe report), the top layer gets the key and **consumes** it. That is why `q` closes the viewer without also quitting the app.
+2. With no modal open, the key is looked up in `keymap.ts`, a table of `{ keys, scope, action }` rows. `scope` is `tree`, `files` or `any`, so `+` expands a directory in the tree and tags by pattern in the file list.
+3. `input.ts` calls the matching `InputCallbacks` method, implemented in `app/commands.ts`. Callbacks may be async; a rejection is shown on the bottom bar instead of being lost.
+4. The command changes state (`state/`) and calls into `fs/` as needed.
+5. `App.refreshUI()` reads state into every widget and renders the screen once.
+
+To add a key: add a row to `keymap.ts`, implement the action in `commands.ts` (and `InputCallbacks` in `input.ts` if it is new), document it in `help-pane.ts`, and extend `tests/tui/key-parity.test.ts`, which presses every bound key in each pane and checks exactly what happened.
 
 ## Layer 1: TUI on neo-blessed
 
-**Choice:** [neo-blessed](https://github.com/embarklabs/neo-blessed) (a
-maintained fork of `blessed`) renders every widget — tree pane, file pane,
-status bars, viewer, prompts (`src/tui/*.ts`).
-
-**Why an off-the-shelf TUI library instead of a custom renderer:**
+**Choice:** [neo-blessed](https://github.com/embarklabs/neo-blessed), a maintained fork of `blessed`, draws every widget. It is the project's only runtime dependency.
 
 | | |
 |---|---|
-| **Pros** | Handles the hard, boring parts of terminal programs: cursor management, resize events, unicode/wide-char width, box-drawing characters, focus/keyboard routing. Ships a widget vocabulary (box, list, line) that maps directly onto XTree's boxy, bordered 1985 aesthetic — line-art trees and status bars are what `blessed` was built for. Long track record in the Node ecosystem, so terminal quirks across iTerm/Terminal.app/tmux are mostly already shaken out. |
-| **Cons** | `blessed`/`neo-blessed` is a low-velocity project with an idiosyncratic, callback-oriented API predating modern async patterns — see the `(screen as any).leave?.()`/`.enter?.()` casts in `src/index.ts` needed to reach into internals neither `blessed` nor its `@types/blessed` shim expose. No built-in concept of suspending/resuming cleanly for a child process (`onEditor` in `src/index.ts:517-536` has to manually `leave()`/`enter()` the screen around `$EDITOR`). Layout is imperative and widget-relative rather than a declarative/reactive model (contrast with React-for-terminals frameworks like Ink), so UI updates go through one big `refreshUI()` (`src/index.ts:102-170`) that manually re-reads state into each widget. |
-| **Why chosen anyway** | The project's design principles rule out the things a heavier framework would buy: no floating windows, no mouse, a fixed two-pane layout that doesn't restructure at runtime. A React-style component model would add indirection for a UI that is deliberately static and boxy. `blessed`'s lower-level, closer-to-the-terminal model is a better fit for faithfully reproducing a specific 1990s layout than a framework optimized for dynamic dashboards. |
+| **Pros** | Handles the hard, boring parts of a terminal program: cursor control, resize, wide characters, box drawing, colors. Its box-and-list vocabulary maps straight onto XTree's bordered 1985 layout. |
+| **Cons** | Low-velocity, callback-style API. Suspending for a child process needs internals the types don't expose (`(screen as any).leave?.()` around `$EDITOR` in `app/commands.ts`). Its own key handling sends one key to every listener, which caused a family of "one key did two things" bugs. |
+| **How the cons are contained** | Only `key-router.ts` listens for keys, so blessed's fan-out never reaches the app. Text from the filesystem (names, paths, file content) is escaped before it reaches a widget, so a file called `{bold}x.txt` is never read as markup. The viewer's logic lives in `viewer-model.ts`, which has no blessed import and is tested on its own. |
+| **Why not a React-style framework** | The layout is fixed: two panes, no floating windows, no mouse. A component model would add indirection to a deliberately static UI. |
 
-## Layer 2: shell-heavy filesystem operations
+## Layer 2: the filesystem
 
-**Choice:** `src/fs/*.ts` delegates listing, viewing, and copy/move/delete to
-external CLI tools (`fd`, `bat`, `rsync`, `trash`, `chafa`, `duf`) via
-Bun's `$` shell helper, detected once at startup (`src/fs/detect-tools.ts`)
-and cached for the process lifetime. (`detectTools()` also probes for
-`dust`, but nothing in this layer calls it yet — it's detected and
-unused.)
+**Choice:** in-process `fs` for listing, stats, rename and hashing; external CLI tools where they are much better at the job; every tool optional except `trash` for deletion.
 
-**Why shell out instead of reimplementing in TypeScript:**
+| Job | How | Without the tool |
+|---|---|---|
+| List a directory | `readdir` + `lstat` with 32 in flight (`fs/list.ts`) | (no tool) |
+| Build the tree | `readdir` with file types, stat only symlinks (`state/tree-state.ts`) | (no tool) |
+| Copy | `rsync -a --ignore-times` (merging into an existing folder uses the built-in copy) | built-in recursive copy that replaces symlinks instead of following them and renames each new file into place |
+| Move | `fs.rename`; across disks, copy then remove | same, with the built-in copy |
+| Delete, prune | `trash` | **Refuses.** No fallback to `rm`. |
+| View | `bat` for highlighting, `chafa` for images | plain text, a file-info page |
+| Disk space | `duf` | `df -h` |
+| Dedupe | SHA-256 in process (`fs/dedupe.ts`) | (no tool) |
 
-| | |
-|---|---|
-| **Pros** | Each tool is a mature, independently-maintained project solving a hard problem: `fd` does parallel, gitignore-aware filesystem walking; `bat` carries syntax grammars for hundreds of languages; `rsync` has decades of hardened copy/resume semantics; `trash` integrates with the OS's actual trash/recycle bin; `chafa` renders images as terminal glyphs. Reimplementing any one of these in JS would be a project in itself — pure scope creep for what a file manager needs. |
-| **Cons** | Runtime dependency on external binaries being installed (Homebrew on macOS today — see `README.md` Requirements). Per-operation process-spawn overhead vs. an in-process call. Coarser error handling: failures surface as exit codes and stdout text (e.g. `src/fs/operations.ts:23-25`) rather than typed exceptions. Harder to unit test without mocking the shell (`getCachedTools()` is stubbable for exactly this reason — see `setCachedToolsForTesting` in `src/fs/detect-tools.ts`). Currently macOS/Linux only; Windows support (tracked in `ROADMAP.md`) will need either WSL or a native fallback for every tool in this layer. |
-| **Mitigation already in the code** | Every consumer branches on tool availability and falls back to native `fs`/`child_process` equivalents: `listDirectory` falls back from `fd` to `readdir` (`src/fs/list.ts:145-168`), `copyFiles` falls back from `rsync` to `cp -R`/`fs.copyFile` (`src/fs/operations.ts:11-45`), `viewText` falls back from `bat` to a raw `fs.readFile` (`src/fs/view.ts:70-85`). `moveFiles` doesn't shell out at all in the common case — it uses `fs.rename` directly and only drops to the copy-then-delete path shelled through `copyFiles` on a cross-device `EXDEV` error (`src/fs/operations.ts:78-113`). |
-| **Deliberate exception** | `deleteFiles`/`pruneDirectory` require the `trash` CLI and refuse to run without it — no fallback to `rm` (`src/fs/operations.ts:123-129`, `155-161`). Every other tool degrades gracefully; this one doesn't, because "safe by default" (never a raw destructive delete) outranks "always works." That asymmetry — soft-fail for listing/viewing, hard-fail for anything destructive — is the one safety invariant this layer won't compromise on. |
+`fs/detect-tools.ts` finds each tool once at startup and caches it. It knows alternate names (`batcat` on Debian), and every caller runs the resolved name through `toolCommand()`. Tests stub it with `setCachedToolsForTesting`.
 
-## Command dispatcher and state
+Earlier versions listed directories with `fd`. That was dropped: `fd` hides dotfiles, gitignored files and symlinks by default, so the file list silently missed `.env`, `.git` and friends, and plain `readdir` with bounded concurrency was about three times faster on a 20,000-file directory.
 
-`src/index.ts` wires everything together as a flat set of `on*` handlers
-passed to `setupInput` (`src/tui/input.ts`), each one a direct
-state-mutation-then-`refreshUI()` step. `src/state/app-state.ts` and
-`src/state/tree-state.ts` are plain mutable objects, not a reactive
-store — there's no pub/sub, no virtual DOM diffing, no framework. For a
-single-process, single-screen terminal app where every state change already
-happens inside a discrete keybinding handler, that directness is simpler
-than introducing a state-management library would be, at the cost of
-`refreshUI()` being one large function that every code path has to
-remember to call.
+## Safety invariants
 
-## Summary
+These are the promises a file manager has to keep. Each has tests in `tests/fs/operations.test.ts`, `tests/fs/dedupe.test.ts` or `tests/app/data-loss.test.ts`.
 
-Every layer follows the same rule: use the specialized tool that already
-does the job well, keep a native fallback where availability isn't
-guaranteed, and reserve hard failures for the one place — deletion — where
-"fall back to something less safe" is the wrong answer.
+- **Nothing destructive without the trash.** Delete and prune require `trash`; prune also asks twice.
+- **Nothing is silently replaced.** `copyFiles` checks the destination first and returns the conflicts, and the app asks before retrying with `replace` set to exactly those paths and the files then inside those folders, saying when a folder will be merged rather than replaced (`app/copy-flow.ts`). A merge into an existing folder never goes through rsync, which cannot be held to that list; the built-in copy gives a new file its name with `link()`, which refuses a taken one. Copy and move look again right before writing each item. They also refuse two sources whose names are one file on a case-insensitive disk (equal after Unicode normalization and case folding) and copying an item onto or into itself (comparing real paths, so a symlinked folder can't hide it), and a symlink at the destination is replaced, never written through to its target. The built-in copy writes a file beside its destination and renames it into place, so other hard links keep their content. `renameFile` refuses a name taken by another file (a case-only rename on macOS is allowed, because it is the same inode; a rename onto a hard link of the same file is refused, because it would change nothing). `patternRename` plans every new name before touching anything and skips names that collide with each other or with existing files, or that contain a path separator. `executeMergePlan` copies with `COPYFILE_EXCL`, writes nothing past a symlink in the destination, and makes every source directory, empty or not. `compareManifests` never calls a tree redundant while it holds symlinks or special files, which `scanTree` records but does not read; only a regular file is ever skipped as noise. Compare and merge first call `overlapRefusal`, which tells folders apart by device and inode and refuses two that are one folder or where one holds the other. `planMerge` returns the symlinks and special files it will not copy, and the CLI lists them and exits 1.
+- **Names are data**, both on screen (escaped) and in shell commands (Bun's `$` passes arguments without a shell).
+
+## State
+
+`app-state.ts` and `tree-state.ts` are plain mutable objects. Every change already happens inside one command, so a store or pub/sub would add nothing; the cost is that each command must end in `refreshUI()`, and `App` makes that the only way to draw.
+
+The tree starts at the volume root (or the root you pass to `createTreeState` and `createApp`, which the screenshot script uses) and expands down to the start directory. Each `Panel` stamps its directory loads with a generation number and drops a load that a newer one overtook.
+
+## Testing
+
+- **Unit tests** for `fs/`, `state/` and the viewer model run against real temporary directories.
+- **UI tests** build the real app on an in-memory blessed screen (`tests/helpers/headless-screen.ts`) and press keys through the real router. `key-parity.test.ts` and `viewer-parity.test.ts` cover every binding.
+- **Screenshots** come from the same headless screen: `bun run demo` builds an invented project tree with fixed dates, and `bun run screenshots` renders it to `docs/screen-*.svg`. Two runs produce identical files.

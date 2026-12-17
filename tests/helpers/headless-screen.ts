@@ -11,14 +11,14 @@ export interface HeadlessScreen {
   destroy(): void;
 }
 
-export function createHeadlessScreen(): HeadlessScreen {
+export function createHeadlessScreen(columns = 120, rows = 40): HeadlessScreen {
   const input = new PassThrough() as any;
   input.isTTY = true;
   input.setRawMode = () => {};
   const output = new PassThrough() as any;
   output.isTTY = true;
-  output.columns = 120;
-  output.rows = 40;
+  output.columns = columns;
+  output.rows = rows;
   // Nothing reads the output; drain it so the stream never backs up.
   output.on('data', () => {});
 

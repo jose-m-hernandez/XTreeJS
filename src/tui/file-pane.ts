@@ -57,25 +57,34 @@ export function createFilePane(screen: blessed.Widgets.Screen): FilePane {
     tags: true,
   } as any);
 
-  function formatEntry(entry: FileEntry, isTagged: boolean): string {
+  // Names longer than this are cut with a trailing ~.
+  const MAX_NAME = 35;
+
+  function displayName(entry: FileEntry): string {
+    const name = entry.name + (entry.isDirectory ? '/' : '');
+    return name.length > MAX_NAME ? name.slice(0, MAX_NAME - 1) + '~' : name;
+  }
+
+  // Every row pads its name to `nameWidth` so the size and date columns line
+  // up. Padding is applied to the plain text, before colour markup is added:
+  // padStart on a string that already holds {tags} counts the tags too.
+  function formatEntry(entry: FileEntry, isTagged: boolean, nameWidth: number): string {
     const color = colorForEntry(entry);
     const prefix = isTagged ? `${bgFg('*', Colors.taggedBg, Colors.taggedFg)} ` : '  ';
-    const typeIndicator = entry.isDirectory
-      ? fg('<DIR>', Colors.valueFg)
-      : formatSize(entry.size);
+    const size = entry.isDirectory
+      ? fg('<DIR>'.padStart(8), Colors.valueFg)
+      : formatSize(entry.size).padStart(8);
     const date = formatDate(entry.mtime);
-    const name = entry.name + (entry.isDirectory ? '/' : '');
-
-    // Pad name to 30 chars for alignment
-    const paddedName = name.length > 35 ? name.slice(0, 34) + '~' : name;
+    const name = displayName(entry).padEnd(nameWidth);
 
     // Names are data, not markup: escape any {tag} text after truncating.
-    return `${prefix}${fg(blessed.escape(paddedName), color)}  ${typeIndicator.padStart(8)}  ${date}`;
+    return `${prefix}${fg(blessed.escape(name), color)}  ${size}  ${date}`;
   }
 
   function refresh(entries: FileEntry[], taggedPaths: Set<string>): void {
+    const nameWidth = entries.reduce((w, e) => Math.max(w, displayName(e).length), 0);
     const items = entries.map((e) =>
-      formatEntry(e, taggedPaths.has(e.path))
+      formatEntry(e, taggedPaths.has(e.path), nameWidth)
     );
     widget.setItems(items as any);
   }

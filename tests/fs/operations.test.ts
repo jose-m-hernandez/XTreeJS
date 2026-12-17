@@ -3,7 +3,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import {
   copyFiles, moveFiles, deleteFiles, pruneDirectory,
-  renameFile, makeDirectory, getFileAttributes, patternRename,
+  renameFile, makeDirectory, getFileAttributes, patternRename, editorCommand,
 } from '../../src/fs/operations.js';
 import {
   detectTools,
@@ -12,6 +12,8 @@ import {
 import type { AvailableTools } from '../../src/fs/detect-tools.js';
 
 const TEST_DIR = '/tmp/claude/xtreejs-ops-test';
+// The "with rsync" tests run the real rsync, so they only run where it is installed.
+const HAS_RSYNC = Bun.which('rsync') !== null;
 const SRC_DIR = path.join(TEST_DIR, 'src');
 const DST_DIR = path.join(TEST_DIR, 'dst');
 let originalTools: AvailableTools | null = null;
@@ -125,11 +127,9 @@ describe('deleteFiles', () => {
 
   test('fails safely when trash is unavailable', async () => {
     setCachedToolsForTesting({
-      fd: true,
       bat: true,
       trash: false,
       rsync: true,
-      dust: true,
       duf: true,
       chafa: true,
     });
@@ -169,11 +169,9 @@ describe('pruneDirectory', () => {
 
   test('fails safely when trash is unavailable', async () => {
     setCachedToolsForTesting({
-      fd: true,
       bat: true,
       trash: false,
       rsync: true,
-      dust: true,
       duf: true,
       chafa: true,
     });
@@ -298,5 +296,187 @@ describe('patternRename', () => {
     const fakeFiles = ['/tmp/claude/nonexistent-xyz-file.txt'];
     const result = await patternRename(fakeFiles, '*.txt', '*.md');
     expect(result.renamed).toBe(0);
+  });
+});
+
+// Review fixes, December 2026. Each test failed before its fix.
+
+describe('renameFile never replaces an existing file', () => {
+  test('refuses a new name that is taken and leaves both files alone', async () => {
+    const result = await renameFile(path.join(SRC_DIR, 'file1.txt'), 'file2.txt');
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('already exists');
+    await expect(fs.readFile(path.join(SRC_DIR, 'file1.txt'), 'utf-8')).resolves.toBe('content1');
+    await expect(fs.readFile(path.join(SRC_DIR, 'file2.txt'), 'utf-8')).resolves.toBe('content2');
+  });
+
+  test('refuses to rename onto an existing directory name', async () => {
+    const result = await renameFile(path.join(SRC_DIR, 'file1.txt'), 'subdir');
+    expect(result.success).toBe(false);
+    await expect(fs.readFile(path.join(SRC_DIR, 'file1.txt'), 'utf-8')).resolves.toBe('content1');
+  });
+});
+
+describe('renameFile onto a hard link of itself', () => {
+  test('is refused instead of reporting a rename that changed nothing', async () => {
+    const original = path.join(SRC_DIR, 'file1.txt');
+    await fs.link(original, path.join(SRC_DIR, 'alias.txt'));
+    const result = await renameFile(original, 'alias.txt');
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('already exists');
+    expect((await fs.readdir(SRC_DIR)).sort()).toEqual(['alias.txt', 'file1.txt', 'file2.txt', 'subdir']);
+  });
+});
+
+describe('patternRename never collapses or loses files', () => {
+  test('two files bound for the same name: neither is renamed', async () => {
+    const files = [path.join(SRC_DIR, 'file1.txt'), path.join(SRC_DIR, 'file2.txt')];
+    const result = await patternRename(files, '*.txt', 'notes.txt');
+    expect(result.success).toBe(false);
+    expect(result.renamed).toBe(0);
+    expect(result.errors.join(' ')).toContain('more than one file');
+    await expect(fs.readFile(path.join(SRC_DIR, 'file1.txt'), 'utf-8')).resolves.toBe('content1');
+    await expect(fs.readFile(path.join(SRC_DIR, 'file2.txt'), 'utf-8')).resolves.toBe('content2');
+  });
+
+  test('a new name that exists already is skipped, the rest go ahead', async () => {
+    await fs.writeFile(path.join(SRC_DIR, 'file1.md'), 'keep me');
+    const files = [path.join(SRC_DIR, 'file1.txt'), path.join(SRC_DIR, 'file2.txt')];
+    const result = await patternRename(files, '*.txt', '*.md');
+    expect(result.renamed).toBe(1);
+    expect(result.errors).toHaveLength(1);
+    await expect(fs.readFile(path.join(SRC_DIR, 'file1.md'), 'utf-8')).resolves.toBe('keep me');
+    await expect(fs.readFile(path.join(SRC_DIR, 'file1.txt'), 'utf-8')).resolves.toBe('content1');
+    await expect(fs.readFile(path.join(SRC_DIR, 'file2.md'), 'utf-8')).resolves.toBe('content2');
+  });
+
+  test('a TO pattern with a slash cannot move files out of their directory', async () => {
+    const result = await patternRename([path.join(SRC_DIR, 'file1.txt')], '*.txt', '../*.txt');
+    expect(result.renamed).toBe(0);
+    expect(result.success).toBe(false);
+    await expect(fs.readFile(path.join(SRC_DIR, 'file1.txt'), 'utf-8')).resolves.toBe('content1');
+  });
+});
+
+describe('copyFiles asks before replacing', () => {
+  for (const rsync of [true, false]) {
+    describe.skipIf(rsync && !HAS_RSYNC)(rsync ? 'with rsync' : 'without rsync', () => {
+      beforeEach(() => {
+        setCachedToolsForTesting({ bat: false, trash: false, rsync, duf: false, chafa: false });
+      });
+
+      test('refuses when a destination item exists, copies nothing, names it', async () => {
+        await fs.writeFile(path.join(DST_DIR, 'file1.txt'), 'existing');
+        const result = await copyFiles(
+          [path.join(SRC_DIR, 'file1.txt'), path.join(SRC_DIR, 'file2.txt')],
+          DST_DIR
+        );
+        expect(result.success).toBe(false);
+        expect(result.conflicts).toEqual([path.join(DST_DIR, 'file1.txt')]);
+        await expect(fs.readFile(path.join(DST_DIR, 'file1.txt'), 'utf-8')).resolves.toBe('existing');
+        expect(await fs.readdir(DST_DIR)).toEqual(['file1.txt']);
+      });
+
+      test('replaces when asked to with overwrite', async () => {
+        await fs.writeFile(path.join(DST_DIR, 'file1.txt'), 'existing');
+        const result = await copyFiles([path.join(SRC_DIR, 'file1.txt')], DST_DIR, { overwrite: true });
+        expect(result.success).toBe(true);
+        await expect(fs.readFile(path.join(DST_DIR, 'file1.txt'), 'utf-8')).resolves.toBe('content1');
+      });
+
+      test('overwriting a directory merges into it rather than nesting a copy inside', async () => {
+        await fs.mkdir(path.join(DST_DIR, 'subdir'));
+        const result = await copyFiles([path.join(SRC_DIR, 'subdir')], DST_DIR, { overwrite: true });
+        expect(result.success).toBe(true);
+        await expect(fs.readFile(path.join(DST_DIR, 'subdir', 'nested.txt'), 'utf-8')).resolves.toBe('nested');
+        expect(await fs.readdir(path.join(DST_DIR, 'subdir'))).toEqual(['nested.txt']);
+      });
+
+      test('replacing a symlink replaces the link, never the file it points to', async () => {
+        const outside = path.join(TEST_DIR, 'outside');
+        await fs.mkdir(outside);
+        await fs.writeFile(path.join(outside, 'target.txt'), 'keep me');
+        await fs.symlink(path.join(outside, 'target.txt'), path.join(DST_DIR, 'file1.txt'));
+
+        const result = await copyFiles([path.join(SRC_DIR, 'file1.txt')], DST_DIR, { overwrite: true });
+
+        expect(result.success).toBe(true);
+        await expect(fs.readFile(path.join(outside, 'target.txt'), 'utf-8')).resolves.toBe('keep me');
+        expect((await fs.lstat(path.join(DST_DIR, 'file1.txt'))).isSymbolicLink()).toBe(false);
+        await expect(fs.readFile(path.join(DST_DIR, 'file1.txt'), 'utf-8')).resolves.toBe('content1');
+      });
+
+      test('merging a directory replaces symlinks inside it, and a symlinked directory, without following them', async () => {
+        const outside = path.join(TEST_DIR, 'outside');
+        await fs.mkdir(outside);
+        await fs.writeFile(path.join(outside, 'nested.txt'), 'keep me');
+        await fs.mkdir(path.join(DST_DIR, 'subdir'));
+        await fs.symlink(path.join(outside, 'nested.txt'), path.join(DST_DIR, 'subdir', 'nested.txt'));
+
+        const merged = await copyFiles([path.join(SRC_DIR, 'subdir')], DST_DIR, { overwrite: true });
+        expect(merged.success).toBe(true);
+        await expect(fs.readFile(path.join(outside, 'nested.txt'), 'utf-8')).resolves.toBe('keep me');
+        await expect(fs.readFile(path.join(DST_DIR, 'subdir', 'nested.txt'), 'utf-8')).resolves.toBe('nested');
+
+        await fs.rm(path.join(DST_DIR, 'subdir'), { recursive: true });
+        await fs.symlink(outside, path.join(DST_DIR, 'subdir'));
+        const replaced = await copyFiles([path.join(SRC_DIR, 'subdir')], DST_DIR, { overwrite: true });
+        expect(replaced.success).toBe(true);
+        await expect(fs.readFile(path.join(outside, 'nested.txt'), 'utf-8')).resolves.toBe('keep me');
+        expect((await fs.lstat(path.join(DST_DIR, 'subdir'))).isDirectory()).toBe(true);
+      });
+    });
+  }
+
+  test('two sources with the same name are refused before anything is copied', async () => {
+    const other = path.join(TEST_DIR, 'other');
+    await fs.mkdir(other);
+    await fs.writeFile(path.join(other, 'file1.txt'), 'other content');
+    const result = await copyFiles([path.join(SRC_DIR, 'file1.txt'), path.join(other, 'file1.txt')], DST_DIR);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('file1.txt');
+    expect(await fs.readdir(DST_DIR)).toEqual([]);
+  });
+
+  test('copying onto itself through a symlinked folder is refused', async () => {
+    const linkToSrc = path.join(TEST_DIR, 'src-link');
+    await fs.symlink(SRC_DIR, linkToSrc);
+    const result = await copyFiles([path.join(SRC_DIR, 'file1.txt')], linkToSrc, { overwrite: true });
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('itself');
+    await expect(fs.readFile(path.join(SRC_DIR, 'file1.txt'), 'utf-8')).resolves.toBe('content1');
+  });
+
+  test('copying a folder into itself is refused', async () => {
+    const result = await copyFiles([SRC_DIR], path.join(SRC_DIR, 'subdir'), { overwrite: true });
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('itself');
+    expect(await fs.readdir(path.join(SRC_DIR, 'subdir'))).toEqual(['nested.txt']);
+  });
+
+  test('copying a file onto itself is refused', async () => {
+    const result = await copyFiles([path.join(SRC_DIR, 'file1.txt')], SRC_DIR, { overwrite: true });
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('itself');
+    await expect(fs.readFile(path.join(SRC_DIR, 'file1.txt'), 'utf-8')).resolves.toBe('content1');
+  });
+});
+
+describe('editorCommand', () => {
+  test('splits an editor variable that carries arguments', () => {
+    expect(editorCommand({ EDITOR: 'code --wait' })).toEqual(['code', '--wait']);
+  });
+
+  test('keeps a quoted path with spaces as one part', () => {
+    expect(editorCommand({ EDITOR: '"/Applications/My Editor.app/bin/ed" -w' })).toEqual([
+      '/Applications/My Editor.app/bin/ed',
+      '-w',
+    ]);
+  });
+
+  test('VISUAL wins over EDITOR, and vi is the last resort', () => {
+    expect(editorCommand({ VISUAL: 'nvim', EDITOR: 'nano' })).toEqual(['nvim']);
+    expect(editorCommand({})).toEqual(['vi']);
+    expect(editorCommand({ EDITOR: '   ' })).toEqual(['vi']);
   });
 });

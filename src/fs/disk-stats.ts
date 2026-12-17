@@ -1,5 +1,5 @@
 import { $ } from 'bun';
-import { getCachedTools } from './detect-tools.js';
+import { getCachedTools, toolCommand } from './detect-tools.js';
 import { formatSize } from '../util/format.js';
 
 export interface DiskStats {
@@ -26,7 +26,7 @@ export async function getDiskStats(dirPath: string): Promise<DiskStats> {
 
   if (tools?.duf) {
     try {
-      const result = await $`duf --json ${dirPath}`.quiet().nothrow().text();
+      const result = await $`${toolCommand('duf')} --json ${dirPath}`.quiet().nothrow().text();
       const data = JSON.parse(result);
       if (Array.isArray(data) && data.length > 0) {
         const d = data[0];

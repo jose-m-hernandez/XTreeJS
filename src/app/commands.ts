@@ -16,16 +16,18 @@ import { listAllFilesRecursive, matchFilespec } from '../fs/list.js';
 import { invalidateDirStats } from '../fs/dir-stats.js';
 import { viewFile } from '../fs/view.js';
 import {
-  copyFiles, moveFiles, deleteFiles, pruneDirectory,
+  moveFiles, deleteFiles, pruneDirectory,
   renameFile, makeDirectory, getFileAttributes, setFilePermissions, openInEditor,
   patternRename,
 } from '../fs/operations.js';
 import type { InputCallbacks } from '../tui/input.js';
 import { showPrompt, showConfirm, showAttributes } from '../tui/prompt.js';
+import { copyAskingFirst } from './copy-flow.js';
 import { showHelp, showQuickRef } from '../tui/help-pane.js';
 import { showTextReport, showBusyMessage } from '../tui/dedupe-pane.js';
-import { scanTree, compareManifests, formatComparisonLines } from '../fs/dedupe.js';
+import { scanTree, compareManifests, formatComparisonLines, overlapRefusal } from '../fs/dedupe.js';
 import type { App } from './app.js';
+import { resolveUserPath } from '../util/user-path.js';
 
 // The key callbacks. Each one resolves app.activePanel() in its own body, at
 // call time, so a later change of the active panel is seen by the next key.
@@ -71,10 +73,13 @@ export function createCommands(app: App): InputCallbacks {
           return;
         }
 
-        const result = await copyFiles(
-          targets.map((t) => t.path),
-          dest
-        );
+        const destDir = resolveUserPath(dest, p.state.currentPath);
+        const sources = targets.map((t) => t.path);
+        const result = await copyAskingFirst(sources, destDir, (q) => showConfirm(screen, q));
+        if (!result) {
+          app.refreshUI();
+          return;
+        }
         await app.finishFileOperation(targets, result, 'Copy');
       },
 
@@ -96,7 +101,7 @@ export function createCommands(app: App): InputCallbacks {
 
         const result = await moveFiles(
           targets.map((t) => t.path),
-          dest
+          resolveUserPath(dest, p.state.currentPath)
         );
         await app.finishFileOperation(targets, result, 'Move');
       },
@@ -556,7 +561,7 @@ export function createCommands(app: App): InputCallbacks {
           return;
         }
 
-        const resolvedOther = path.resolve(otherPath);
+        const resolvedOther = resolveUserPath(otherPath, p.state.currentPath);
         try {
           const stat = await fs.stat(resolvedOther);
           if (!stat.isDirectory()) {
@@ -566,6 +571,18 @@ export function createCommands(app: App): InputCallbacks {
           }
         } catch {
           await showConfirm(screen, `Directory not found: ${resolvedOther}`);
+          app.refreshUI();
+          return;
+        }
+
+        const refusal = await overlapRefusal(
+          entry.path,
+          resolvedOther,
+          entry.name,
+          path.basename(resolvedOther)
+        );
+        if (refusal) {
+          await showConfirm(screen, refusal);
           app.refreshUI();
           return;
         }

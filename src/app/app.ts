@@ -27,14 +27,20 @@ export interface App {
   finishFileOperation(targets: FileEntry[], result: OperationResult, label: string): Promise<void>;
 }
 
+export interface AppOptions {
+  /** Root the tree here instead of at the volume root (see createTreeState). */
+  treeRoot?: string;
+}
+
 export async function createApp(
   screen: blessed.Widgets.Screen,
-  startPath: string
+  startPath: string,
+  options: AppOptions = {}
 ): Promise<App> {
   // Widget creation order is unchanged from the old main(): status bar,
   // tree pane, file pane (inside createPanel), stats pane, viewer.
   const statusBar = createStatusBar(screen);
-  const panel = await createPanel(screen, startPath);
+  const panel = await createPanel(screen, startPath, undefined, options.treeRoot);
   const panels: Panel[] = [panel];
   const activePanel = (): Panel => panels[0];
 

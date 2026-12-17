@@ -31,7 +31,10 @@
     "start": "bun run src/index.ts",
     "test": "bun test",
     "release:check": "\"$npm_execpath\" run scripts/release.ts check",
-    "release:notes": "\"$npm_execpath\" run scripts/release.ts notes"
+    "release:notes": "\"$npm_execpath\" run scripts/release.ts notes",
+    "typecheck": "tsc --noEmit",
+    "demo": "bun run scripts/demo-data.ts",
+    "screenshots": "bun run scripts/screenshots.ts"
   },
   "dependencies": {
     "neo-blessed": "^0.2.0"

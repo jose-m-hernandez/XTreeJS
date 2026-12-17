@@ -6,8 +6,20 @@ The format is based on Keep a Changelog and follows semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- `xtree --help` (or `-h`) and `xtree --version`. A bare `help` is a directory name like any other. A start directory that doesn't exist, or isn't a directory, now prints an error and exits with status 2.
+- `bun run demo` builds an invented project tree with fixed dates in `/tmp/xtreejs-demo`, and `bun run screenshots` renders the README screenshots from it on a headless screen (`docs/screen-*.svg`, identical on every run). `bun run typecheck` runs `tsc --noEmit`.
+- `CLAUDE.md`, the one-line `@AGENTS.md` bridge the 0.1.1 notes described but the repository didn't have.
+
 ### Changed
 
+- The copy tests that use the real `rsync` are skipped on machines without it.
+- Directory listing no longer uses `fd`: it reads entries with `readdir` and stats them 32 at a time. It is about three times faster on a 20,000-file directory, and `fd` and `dust` are no longer probed for.
+- Optional tools are found under alternate names (`batcat` on Debian and Ubuntu), and every tool is run by the name that was found.
+- `$VISUAL` is used before `$EDITOR`, and an editor setting with arguments (`code -w`) works.
+- Copy and move destinations and the dedupe compare path accept `~` and paths relative to the current directory.
+- README, ARCHITECTURE.md and AGENTS.md rewritten for the current code. The README screenshot of a real home directory is replaced by reproducible screenshots of the demo tree.
 - Building the tree no longer stats every child serially: `expandNode` reads entries with `withFileTypes`, stats only symlinks and unknown types, builds child nodes with bounded concurrency (32), and sorts names with one shared `Intl.Collator` (same order as `localeCompare` with base sensitivity). On a directory of 5,000 subdirectories the tree build went from 372 ms to 74 ms. The existing symlink asymmetry (the tree follows symlinked directories; the "has subdirectories" test does not) is unchanged and now documented in the code.
 - `setupInput` no longer takes the unused `treePane` argument.
 - TypeScript is pinned in `devDependencies` at 7.0.2, so `bunx tsc --noEmit` no longer resolves whatever is latest.
@@ -22,6 +34,29 @@ The format is based on Keep a Changelog and follows semantic versioning.
 
 ### Fixed
 
+- Copying or moving two items whose names differ only in letter case or accent form (`Image`, `image`) into one folder left one file on a case-insensitive disk, and a move lost the other. Both are now refused, on every disk.
+- A yes to the copy question also replaced files that appeared at the destination while it was open. It now covers only what the question was about, and copy and move look again right before writing each item.
+- Without `rsync`, replacing a file that had other hard links changed those files too. The new content is now written beside it and renamed over it.
+- The confirm box cut off long questions along with their `y`/`n` instructions. It now grows to fit, keeps the instructions visible, and the copy question names five items and counts the rest.
+- `dedupe compare` could call a folder safe to discard when it held symlinks or special files, which are not compared. It now lists them, does not say so, and exits 1.
+- `dedupe compare` (and `Ctrl+D` in the app) called a folder safe to discard when compared with itself, with a symlink to itself, or with a folder holding it. Folders that are the same one, or where one holds the other, are now refused, by `dedupe merge` too.
+- `dedupe merge` skipped symlinks and special files without saying so and exited 0. It now lists them and exits 1.
+- `bun run demo` and `bun run screenshots` deleted files a person had added to the demo folder. They now refuse and name them.
+- Copy silently replaced files of the same name at the destination. It now lists them and asks before replacing; it refuses two tagged items with the same name and a copy onto itself. With `rsync`, a replaced file of the same size and modification second was skipped; without `rsync`, copying a directory into one that already had it nested it one level deeper instead of merging.
+- Without `rsync`, replacing a destination item that was a symlink (or merging into a directory that held symlinks) wrote through the link to its target, which could be outside the destination. The fallback copy is now built in and replaces links instead of following them.
+- Rename replaced an existing file of the new name. It now refuses (a case-only rename on macOS still works). Renaming a file onto a hard link of itself reported success and changed nothing; it is now refused too.
+- Copying an item onto itself through a symlinked folder, or a folder into itself, was not caught; both are refused now.
+- The copy question said "Replace them?" even when a same-named folder would be merged and keep its other files; it now says so.
+- Pattern rename could rename two files to the same name, losing one, could replace existing files, and accepted names with `/`. It now plans every name first and skips each of those with a reason.
+- `dedupe merge` could overwrite a file already in the destination; it now copies with no-overwrite.
+- A yes to merging into a folder also replaced files that appeared inside it afterwards. It now covers only the files that were there when asked. Such merges use the built-in copy, not `rsync`, and are refused if the folder holds a FIFO or another special file.
+- `dedupe compare` and `merge` ignored a directory or symlink whose name looked like noise (`._work`, `._link`), so a folder holding one could be called safe to discard. Only regular files are ignored now.
+- `dedupe merge` wrote through a symlink in the destination, which could put files inside a source. It now lists it, writes nothing there and exits 1.
+- `dedupe merge` dropped empty directories. It now copies them.
+- Rebuilding the demo tree deleted a directory or symlink named `.DS_Store` along with its contents. Only a `.DS_Store` file is passed over now.
+- The file list hid dotfiles, gitignored files and symlinks whenever `fd` was installed.
+- In the file list, names and the `<DIR>` marker were padded by length including color markup, so the size and date columns did not line up.
+- `bat` warnings were written over the screen.
 - File content and the file name shown in the viewer were drawn as markup: a line such as `{bold}x` lost its braces, and a file named `{bold}n.txt` was drawn as `n.txt`. Both (and the path in the top bar, and the hex text column) now show literally.
 - A file name or path containing blessed tag text (for example `{bold}x.txt`) was drawn as markup; the file pane, tree, status bar, statistics pane and confirm/prompt text now show it literally.
 - Moving the tree cursor and then refreshing (for example when directory stats finished computing) snapped the cursor back to the current directory.
