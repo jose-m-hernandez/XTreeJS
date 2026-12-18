@@ -406,7 +406,7 @@ describe('copyFiles asks before replacing', () => {
         await expect(fs.readFile(path.join(DST_DIR, 'file1.txt'), 'utf-8')).resolves.toBe('content1');
       });
 
-      test('merging a directory replaces symlinks inside it, and a symlinked directory, without following them', async () => {
+      test('merging a directory replaces symlinks inside it without following them', async () => {
         const outside = path.join(TEST_DIR, 'outside');
         await fs.mkdir(outside);
         await fs.writeFile(path.join(outside, 'nested.txt'), 'keep me');
@@ -417,13 +417,20 @@ describe('copyFiles asks before replacing', () => {
         expect(merged.success).toBe(true);
         await expect(fs.readFile(path.join(outside, 'nested.txt'), 'utf-8')).resolves.toBe('keep me');
         await expect(fs.readFile(path.join(DST_DIR, 'subdir', 'nested.txt'), 'utf-8')).resolves.toBe('nested');
+      });
 
-        await fs.rm(path.join(DST_DIR, 'subdir'), { recursive: true });
+      test('a folder is never copied over a link to a folder: the link stays and an error is returned', async () => {
+        const outside = path.join(TEST_DIR, 'outside');
+        await fs.mkdir(outside);
+        await fs.writeFile(path.join(outside, 'nested.txt'), 'keep me');
         await fs.symlink(outside, path.join(DST_DIR, 'subdir'));
-        const replaced = await copyFiles([path.join(SRC_DIR, 'subdir')], DST_DIR, { overwrite: true });
-        expect(replaced.success).toBe(true);
-        await expect(fs.readFile(path.join(outside, 'nested.txt'), 'utf-8')).resolves.toBe('keep me');
-        expect((await fs.lstat(path.join(DST_DIR, 'subdir'))).isDirectory()).toBe(true);
+
+        const result = await copyFiles([path.join(SRC_DIR, 'subdir')], DST_DIR, { overwrite: true });
+
+        expect(result.success).toBe(false);
+        expect(result.error).toContain('it is a link; it was not replaced');
+        expect((await fs.lstat(path.join(DST_DIR, 'subdir'))).isSymbolicLink()).toBe(true);
+        expect(await fs.readdir(outside)).toEqual(['nested.txt']);
       });
     });
   }

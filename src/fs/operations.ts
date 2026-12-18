@@ -165,8 +165,10 @@ export async function copyFiles(
       }
       // A yes to merging into a folder covers only what was in it when asked.
       // rsync can't be held to that, so the built-in copy does those merges.
+      // A link at the destination also goes to the built-in copy: it refuses to
+      // replace a link with a folder, which rsync would do silently.
       const limitedMerge = destStat?.isDirectory() === true && !options.overwrite;
-      if (tools?.rsync && !limitedMerge) {
+      if (tools?.rsync && !limitedMerge && !destStat?.isSymbolicLink()) {
         const result = await $`${toolCommand('rsync')} -a --ignore-times ${src} ${destination}/`.quiet().nothrow();
         if (result.exitCode !== 0) {
           return { success: false, error: `rsync failed for ${src}` };
@@ -207,6 +209,9 @@ async function copyEntryNoFollow(
   if (destStat && !merging && !mayReplace(dest)) {
     return `${dest} appeared after you were asked; it was not replaced`;
   }
+  if (destStat?.isSymbolicLink() && srcStat.isDirectory()) {
+    return `Cannot merge into ${dest}: it is a link; it was not replaced`;
+  }
   if (destStat?.isSymbolicLink()) {
     await fs.unlink(dest);
   } else if (destStat && destStat.isDirectory() !== srcStat.isDirectory()) {
@@ -217,7 +222,7 @@ async function copyEntryNoFollow(
 
   if (srcStat.isDirectory()) {
     const mode = srcStat.mode & 0o7777;
-    const made = !destStat || destStat.isSymbolicLink();
+    const made = !destStat;
     // Owner-writable while it is filled; a read-only folder gets its mode after.
     if (made) await fs.mkdir(dest, { mode: mode | 0o700 });
     for (const name of await fs.readdir(src)) {

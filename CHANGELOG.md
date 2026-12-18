@@ -34,6 +34,7 @@ The format is based on Keep a Changelog and follows semantic versioning.
 
 ### Fixed
 
+- Copy no longer replaces a link to a folder with a real folder: it returns an error and leaves the link. `dedupe merge` gives two conflicting sources with the same folder name distinct names (`-2`, `-3`). A viewer mode switch whose file read finishes after you have switched again no longer overwrites the newer mode. The README's Limits now says copy and move do not carry extended attributes.
 - Copying or moving two items whose names differ only in letter case or accent form (`Image`, `image`) into one folder left one file on a case-insensitive disk, and a move lost the other. Both are now refused, on every disk.
 - A yes to the copy question also replaced files that appeared at the destination while it was open. It now covers only what the question was about, and copy and move look again right before writing each item.
 - Without `rsync`, replacing a file that had other hard links changed those files too. The new content is now written beside it and renamed over it.
