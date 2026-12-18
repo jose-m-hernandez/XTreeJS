@@ -71,7 +71,7 @@ export function createViewerPane(
     const rows = (screen.height as number) || 24;
     if (mode === 'hex') {
       const bytes = await readHexBytes(m.filePath);
-      if (model !== m) return;
+      if (model !== m || m.state.viewerMode !== mode) return;
       if ('error' in bytes) m.loadText(bytes.error.lines);
       else m.loadHex(bytes.buffer);
     } else {
@@ -87,7 +87,7 @@ export function createViewerPane(
           result = await viewFile(m.filePath, cols, rows);
           break;
       }
-      if (model !== m) return;
+      if (model !== m || m.state.viewerMode !== mode) return;
       m.loadText(result.lines);
     }
     m.scrollToTop();

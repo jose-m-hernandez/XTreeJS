@@ -188,6 +188,16 @@ describe('planMerge', () => {
     ]);
   });
 
+  test('two sources with the same folder name get distinct conflict names', async () => {
+    const one = path.join(A_DIR, 'photos');
+    const two = path.join(B_DIR, 'photos');
+    await write(one, 'x.txt', 'one');
+    await write(two, 'x.txt', 'two');
+    const plan = await planMerge([one, two]);
+    const names = plan.actions.filter((a) => a.type === 'conflict-copy').map((a) => a.destRelPath);
+    expect(names).toEqual(['x (CONFLICT-photos).txt', 'x (CONFLICT-photos-2).txt']);
+  });
+
   test('merges unique content from three sources with no overlap', async () => {
     await write(A_DIR, 'from-a.txt', 'a');
     await write(B_DIR, 'from-b.txt', 'b');

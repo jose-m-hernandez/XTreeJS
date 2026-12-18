@@ -239,6 +239,9 @@ export async function planMerge(
   const actions: MergeAction[] = [];
   const conflicts: Array<{ relPath: string; sources: string[] }> = [];
   let duplicateCopiesSkipped = 0;
+  // Every destination name in use, so two sources with the same folder name
+  // (or a real file already named like a conflict copy) never share one.
+  const usedDest = new Set(allRels);
 
   for (const rel of [...allRels].sort()) {
     const present = sourceRoots
@@ -261,11 +264,16 @@ export async function planMerge(
       const base = rel.slice(0, rel.length - ext.length);
       for (const { root } of present) {
         const tag = path.basename(root).replace(/\s+/g, '_');
+        let destRelPath = `${base} (CONFLICT-${tag})${ext}`;
+        for (let n = 2; usedDest.has(destRelPath); n++) {
+          destRelPath = `${base} (CONFLICT-${tag}-${n})${ext}`;
+        }
+        usedDest.add(destRelPath);
         actions.push({
           type: 'conflict-copy',
           relPath: rel,
           sourceRoot: root,
-          destRelPath: `${base} (CONFLICT-${tag})${ext}`,
+          destRelPath,
         });
       }
     }

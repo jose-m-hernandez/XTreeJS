@@ -142,6 +142,7 @@ bun run screenshots   # re-render docs/screen-*.svg from the demo
 - Pre-1.0 (current release `v0.1.1`), so expect rough edges.
 - macOS and Linux only; Windows is not built or tested.
 - No mouse, by design.
+- Copy and move do not carry extended attributes (macOS Finder tags and comments, Linux `user.*` attributes); Bun has no built-in way to read them. A move to another disk copies first and then deletes the source, so those attributes are lost with it.
 - The tree starts at the volume root and probes every subdirectory it shows, so opening a directory with tens of thousands of subdirectories is slow. [TODO.md](TODO.md) lists the other known limitations.
 
 ## License
