@@ -11,6 +11,7 @@ import { createCommands } from '../../src/app/commands.js';
 import { copyAskingFirst, replaceQuestion } from '../../src/app/copy-flow.js';
 import { runDedupeCommand } from '../../src/cli/dedupe-cli.js';
 import { compareManifests, formatComparisonLines, isRedundant, scanTree } from '../../src/fs/dedupe.js';
+import * as detectModule from '../../src/fs/detect-tools.js';
 import { detectTools, setCachedToolsForTesting, type AvailableTools } from '../../src/fs/detect-tools.js';
 import { copyFiles, moveFiles } from '../../src/fs/operations.js';
 import { showConfirm } from '../../src/tui/prompt.js';
@@ -130,6 +131,59 @@ describe('an item that appears after the copy or move has started', () => {
       expect(await read('src/y')).toBe('new y');
     });
   }
+});
+
+describe('a file replaced after the copy wrote it', () => {
+  // Removes `dest` and writes something else there, as soon as the copy has
+  // put its own file in place.
+  function replacedOnceWritten(dest: string) {
+    const rename = fs.rename;
+    const link = fs.link;
+    let replaced = false;
+    const replace = async (to: unknown) => {
+      if (String(to) !== dest) return;
+      await fs.unlink(dest);
+      await fs.writeFile(dest, 'someone else wrote this');
+      replaced = true;
+    };
+    const spies = [
+      spyOn(fs, 'rename').mockImplementation(async (from, to) => { await rename(from, to); await replace(to); }),
+      spyOn(fs, 'link').mockImplementation(async (from, to) => { await link(from, to); await replace(to); }),
+    ];
+    return { happened: () => replaced, mockRestore: () => spies.forEach((spy) => spy.mockRestore()) };
+  }
+
+  for (const [kind, overwrite] of [['a new file', false], ['an approved overwrite', true]] as const) {
+    test(`copy reports it: ${kind}`, async () => {
+      useRsync(false);
+      await write('src/x', 'new x');
+      if (overwrite) await write('dst/x', 'old x');
+      const spy = replacedOnceWritten(at('dst/x'));
+      let result;
+      try {
+        result = await copyFiles([at('src/x')], at('dst'), { overwrite });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(spy.happened()).toBe(true);
+      expect(result.success).toBe(false);
+      expect(result.error).toContain(at('dst/x'));
+      expect(await read('dst/x')).toBe('someone else wrote this');
+      expect(await read('src/x')).toBe('new x');
+    });
+  }
+
+  test('copy still succeeds for files, a folder and an approved overwrite left alone', async () => {
+    useRsync(false);
+    await write('src/x', 'new x');
+    await write('src/empty', '');
+    await write('src/folder/deep/z', 'new z');
+    const sources = [at('src/x'), at('src/empty'), at('src/folder')];
+    expect(await copyFiles(sources, at('dst'))).toEqual({ success: true });
+    expect(await copyFiles(sources, at('dst'), { overwrite: true })).toEqual({ success: true });
+    expect(await read('dst/x')).toBe('new x');
+    expect(await read('dst/folder/deep/z')).toBe('new z');
+  });
 });
 
 describe('replacing a file that has other hard links', () => {
@@ -606,6 +660,305 @@ describe('merging a folder that holds a special file', () => {
       const result = await copyAskingFirst([at('src/box')], at('dst'), async () => true);
       expect(result?.success).toBe(false);
       expect(result?.error).toContain('pipe is not a file, folder or link');
+    });
+  }
+});
+
+describe('a move across disks removes nothing until the destination matches', () => {
+  const quoted = (rel: string) => `'${at(rel)}'`;
+
+  /** rename() reports another disk for these sources, as a second disk would. */
+  function onAnotherDisk(sources: string[]) {
+    const rename = fs.rename;
+    return spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (sources.includes(String(from))) throw Object.assign(new Error('another disk'), { code: 'EXDEV' });
+      return rename(from, to);
+    });
+  }
+
+  /** Puts a script in rsync's place: the real rsync, then these shell commands. */
+  async function afterRsync(commands: string) {
+    await write('bin/rsync', `#!/bin/sh\n'${Bun.which('rsync')}' "$@" || exit $?\n${commands}\n`);
+    await fs.chmod(at('bin/rsync'), 0o755);
+    return spyOn(detectModule, 'toolCommand').mockImplementation(() => at('bin/rsync'));
+  }
+
+  /**
+   * Replaces the file at `rel` as soon as it has been copied, before anything
+   * looks at it: after rsync returns, or, on a disk without hard links, right
+   * after the built-in copy's second copy.
+   */
+  async function replacedOnceCopied(rsync: boolean, rel: string, content: string) {
+    if (rsync) {
+      const spy = await afterRsync(
+        `if [ -f ${quoted(rel)} ] && [ ! -e ${quoted('replaced')} ]; then\n` +
+          `  rm ${quoted(rel)} && printf '%s' '${content}' > ${quoted(rel)} && : > ${quoted('replaced')}\nfi`
+      );
+      return () => spy.mockRestore();
+    }
+    const copyFile = fs.copyFile;
+    const spies = [
+      spyOn(fs, 'link').mockImplementation(async () => {
+        throw Object.assign(new Error('no hard links here'), { code: 'ENOTSUP' });
+      }),
+      spyOn(fs, 'copyFile').mockImplementation(async (from, to, mode) => {
+        await copyFile(from, to, mode);
+        if (String(to) !== at(rel)) return;
+        await fs.unlink(at(rel));
+        await write(rel, content);
+        await write('replaced', '');
+      }),
+    ];
+    return () => spies.forEach((spy) => spy.mockRestore());
+  }
+
+  /** The destination folder becomes a link back to the source folder. */
+  async function linkBackToSource() {
+    await fs.rm(at('dst'), { recursive: true });
+    await fs.symlink(at('src'), at('dst'));
+    await write('replaced', '');
+  }
+
+  for (const rsync of tools) {
+    for (const [what, names, changed] of [
+      ['the only source', ['x'], 'x'],
+      ['the second of two sources', ['x', 'y'], 'y'],
+    ] as const) {
+      test(`keeps every source when ${what} is replaced (rsync: ${rsync})`, async () => {
+        useRsync(rsync);
+        for (const name of names) await write(`src/${name}`, `new ${name}`);
+        const sources = names.map((name) => at(`src/${name}`));
+        const disk = onAnotherDisk(sources);
+        // Other content of the same length.
+        const restore = await replacedOnceCopied(rsync, `dst/${changed}`, `not ${changed}`);
+        let result;
+        try {
+          result = await moveFiles(sources, at('dst'));
+        } finally {
+          restore();
+          disk.mockRestore();
+        }
+        expect(await read(`dst/${changed}`)).toBe(`not ${changed}`);
+        expect(await fs.readdir(at('src'))).toEqual([...names]);
+        for (const name of names) expect(await read(`src/${name}`)).toBe(`new ${name}`);
+        expect((await fs.stat(at('replaced'))).isFile()).toBe(true);
+        expect(result.success).toBe(false);
+        expect(result.error).toContain(at(`dst/${changed}`));
+        expect(result.error).toContain('nothing was removed');
+      });
+    }
+
+    test(`never takes a source for its own copy (rsync: ${rsync})`, async () => {
+      useRsync(rsync);
+      await write('src/x', 'new x');
+      const disk = onAnotherDisk([at('src/x')]);
+      // Once the copy is done, the destination folder becomes a link back to
+      // the source folder: after rsync returns, or after the built-in copy has
+      // looked once more at what it wrote.
+      let spy;
+      if (rsync) {
+        spy = await afterRsync(
+          `rm -r ${quoted('dst')} && ln -s ${quoted('src')} ${quoted('dst')} && : > ${quoted('replaced')}`
+        );
+      } else {
+        const lstat = fs.lstat;
+        let swapped = false;
+        spy = spyOn(fs, 'lstat').mockImplementation((async (p: any, o: any) => {
+          const stat = await lstat(p, o);
+          if (!swapped && String(p) === at('dst/x')) {
+            swapped = true;
+            await fs.rm(at('dst'), { recursive: true });
+            await fs.symlink(at('src'), at('dst'));
+            await write('replaced', '');
+          }
+          return stat;
+        }) as typeof fs.lstat);
+      }
+      let result;
+      try {
+        result = await moveFiles([at('src/x')], at('dst'));
+      } finally {
+        spy.mockRestore();
+        disk.mockRestore();
+      }
+      expect(await fs.readdir(at('src'))).toEqual(['x']);
+      expect(await read('src/x')).toBe('new x');
+      expect(await fs.readlink(at('dst'))).toBe(at('src'));
+      expect((await fs.stat(at('replaced'))).isFile()).toBe(true);
+      expect(result.success).toBe(false);
+      expect(result.error).toContain(at('dst/x'));
+      expect(result.error).toContain('nothing was removed');
+    });
+
+    test(`never compares a source with itself (rsync: ${rsync})`, async () => {
+      useRsync(rsync);
+      await write('src/x', 'new x');
+      const disk = onAnotherDisk([at('src/x')]);
+      // The destination folder becomes a link back to the source folder after
+      // both paths have been looked at, just before the destination is opened.
+      const open = fs.open;
+      let swapped = false;
+      const spy = spyOn(fs, 'open').mockImplementation((async (p: any, flags?: any, mode?: any) => {
+        if (!swapped && String(p) === at('dst/x')) {
+          swapped = true;
+          await fs.rm(at('dst'), { recursive: true });
+          await fs.symlink(at('src'), at('dst'));
+          await write('replaced', '');
+        }
+        return open(p, flags, mode);
+      }) as typeof fs.open);
+      let result;
+      try {
+        result = await moveFiles([at('src/x')], at('dst'));
+      } finally {
+        spy.mockRestore();
+        disk.mockRestore();
+      }
+      expect((await fs.stat(at('replaced'))).isFile()).toBe(true);
+      expect(await fs.readlink(at('dst'))).toBe(at('src'));
+      expect(await fs.readdir(at('src'))).toEqual(['x']);
+      expect(await read('src/x')).toBe('new x');
+      expect(result.success).toBe(false);
+      expect(result.error).toContain(at('dst/x'));
+      expect(result.error).toContain('nothing was removed');
+    });
+
+    test(`sees the destination folder swapped before a link is read (rsync: ${rsync})`, async () => {
+      useRsync(rsync);
+      await fs.mkdir(at('src'));
+      await fs.symlink(at('nowhere'), at('src/x'));
+      const disk = onAnotherDisk([at('src/x')]);
+      const readlink = fs.readlink;
+      let swapped = false;
+      const spy = spyOn(fs, 'readlink').mockImplementation((async (p: any, o?: any) => {
+        if (!swapped && String(p) === at('dst/x')) {
+          swapped = true;
+          await linkBackToSource();
+        }
+        return readlink(p, o);
+      }) as typeof fs.readlink);
+      let result;
+      try {
+        result = await moveFiles([at('src/x')], at('dst'));
+      } finally {
+        spy.mockRestore();
+        disk.mockRestore();
+      }
+      expect((await fs.stat(at('replaced'))).isFile()).toBe(true);
+      expect(await fs.readlink(at('dst'))).toBe(at('src'));
+      expect(await fs.readdir(at('src'))).toEqual(['x']);
+      expect(await fs.readlink(at('src/x'))).toBe(at('nowhere'));
+      expect(result.success).toBe(false);
+      expect(result.error).toContain(at('dst/x'));
+      expect(result.error).toContain('nothing was removed');
+    });
+
+    test(`sees the destination folder swapped before an empty folder is read (rsync: ${rsync})`, async () => {
+      useRsync(rsync);
+      await fs.mkdir(at('src/x'), { recursive: true });
+      const disk = onAnotherDisk([at('src/x')]);
+      // The built-in copy reads the source folder too, so the swap waits until
+      // the destination entry has been looked at.
+      const lstat = fs.lstat;
+      const readdir = fs.readdir;
+      let looked = false;
+      let swapped = false;
+      const spies = [
+        spyOn(fs, 'lstat').mockImplementation((async (p: any, o: any) => {
+          const stat = await lstat(p, o);
+          if (String(p) === at('dst/x')) looked = true;
+          return stat;
+        }) as typeof fs.lstat),
+        spyOn(fs, 'readdir').mockImplementation((async (p: any, o?: any) => {
+          if (looked && !swapped && String(p) === at('src/x')) {
+            swapped = true;
+            await linkBackToSource();
+          }
+          return readdir(p, o);
+        }) as typeof fs.readdir),
+      ];
+      let result;
+      try {
+        result = await moveFiles([at('src/x')], at('dst'));
+      } finally {
+        spies.forEach((spy) => spy.mockRestore());
+        disk.mockRestore();
+      }
+      expect((await fs.stat(at('replaced'))).isFile()).toBe(true);
+      expect(await fs.readlink(at('dst'))).toBe(at('src'));
+      expect(await fs.readdir(at('src'))).toEqual(['x']);
+      expect((await fs.lstat(at('src/x'))).isDirectory()).toBe(true);
+      expect(result.success).toBe(false);
+      expect(result.error).toContain(at('dst/x'));
+      expect(result.error).toContain('nothing was removed');
+    });
+
+    test(`an ordinary move still removes the sources (rsync: ${rsync})`, async () => {
+      useRsync(rsync);
+      await write('src/x', 'new x');
+      await write('src/empty', '');
+      await write('src/folder/deep/z', 'new z');
+      await fs.symlink('deep/z', at('src/folder/inner-link'));
+      await fs.symlink(at('nowhere'), at('src/link'));
+      const sources = ['x', 'empty', 'folder', 'link'].map((name) => at(`src/${name}`));
+      const disk = onAnotherDisk(sources);
+      try {
+        expect(await moveFiles(sources, at('dst'))).toEqual({ success: true });
+        expect(disk).toHaveBeenCalled();
+      } finally {
+        disk.mockRestore();
+      }
+      expect(await fs.readdir(at('src'))).toEqual([]);
+      expect(await read('dst/x')).toBe('new x');
+      expect(await read('dst/empty')).toBe('');
+      expect(await read('dst/folder/deep/z')).toBe('new z');
+      expect(await fs.readlink(at('dst/folder/inner-link'))).toBe('deep/z');
+      expect(await fs.readlink(at('dst/link'))).toBe(at('nowhere'));
+    });
+  }
+
+  // What rsync could leave behind, and the destination path the error must name
+  // (null: the destination still holds everything, so the move goes ahead).
+  // `big` is longer than one read.
+  const BIG = 3 * 1024 * 1024;
+  const after: Array<[string, () => string, string | null]> = [
+    ['nothing changed, one entry extra', () => `: > ${quoted('dst/tree/extra')}`, null],
+    ['the last byte of a long file', () =>
+      `printf b | dd of=${quoted('dst/tree/big')} bs=1 seek=${BIG - 1} conv=notrunc 2>/dev/null`, 'big'],
+    ['a longer file', () => `printf more >> ${quoted('dst/tree/file')}`, 'file'],
+    ['a missing empty folder', () => `rmdir ${quoted('dst/tree/hollow')}`, 'hollow'],
+    ['a link pointing elsewhere', () => `rm ${quoted('dst/tree/link')} && ln -s other ${quoted('dst/tree/link')}`, 'link'],
+    ['a link turned into a file', () => `rm ${quoted('dst/tree/link')} && : > ${quoted('dst/tree/link')}`, 'link'],
+    ['a folder turned into a link to a copy of it', () =>
+      `mv ${quoted('dst/tree/sub')} ${quoted('moved')} && ln -s ${quoted('moved')} ${quoted('dst/tree/sub')}`, 'sub'],
+    ['a file turned into a link to a copy of it', () =>
+      `mv ${quoted('dst/tree/file')} ${quoted('moved')} && ln -s ${quoted('moved')} ${quoted('dst/tree/file')}`, 'file'],
+    ['a fifo turned into a file', () => `rm ${quoted('dst/tree/pipe')} && : > ${quoted('dst/tree/pipe')}`, 'pipe'],
+    ['a file that cannot be read', () => `chmod 000 ${quoted('dst/tree/file')}`, 'file'],
+  ];
+
+  for (const [what, commands, named] of after) {
+    test.skipIf(!HAS_RSYNC)(`after rsync, ${what}`, async () => {
+      useRsync(true);
+      await write('src/tree/big', 'a'.repeat(BIG));
+      await write('src/tree/file', 'content');
+      await write('src/tree/sub/inside', 'inside');
+      await fs.mkdir(at('src/tree/hollow'));
+      await fs.symlink('file', at('src/tree/link'));
+      expect(Bun.spawnSync(['mkfifo', at('src/tree/pipe')]).exitCode).toBe(0);
+      const disk = onAnotherDisk([at('src/tree')]);
+      const rsync = await afterRsync(`{ ${commands()}; } && : > ${quoted('replaced')}`);
+      let result;
+      try {
+        result = await moveFiles([at('src/tree')], at('dst'));
+      } finally {
+        rsync.mockRestore();
+        disk.mockRestore();
+      }
+      expect((await fs.stat(at('replaced'))).isFile()).toBe(true);
+      expect(await fs.readdir(at('src'))).toEqual(named === null ? [] : ['tree']);
+      expect(result.success).toBe(named === null);
+      if (named !== null) expect(result.error).toContain(at(`dst/tree/${named}`));
     });
   }
 });
