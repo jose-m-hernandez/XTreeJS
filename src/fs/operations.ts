@@ -2,7 +2,7 @@ import { $ } from 'bun';
 import { getCachedTools, toolCommand } from './detect-tools.js';
 import * as path from 'path';
 import * as fs from 'fs/promises';
-import { constants as fsConstants } from 'fs';
+import { constants as fsConstants, type Stats } from 'fs';
 import { randomUUID } from 'crypto';
 
 export interface OperationResult {
@@ -28,6 +28,12 @@ export interface CopyResult extends OperationResult {
   conflicts?: string[];
   /** With `conflicts`: what is already inside those folders and would be replaced. */
   inside?: string[];
+}
+
+/** A file the built-in copy wrote, as it was when it got its name. */
+interface WrittenFile {
+  dest: string;
+  stat: Stats;
 }
 
 /**
@@ -98,6 +104,101 @@ async function pathExists(p: string): Promise<boolean> {
   return (await lstatOrNull(p)) !== null;
 }
 
+/** The first of these files that is gone, or is not as it was written, or null. */
+async function changedSinceWritten(written: WrittenFile[]): Promise<string | null> {
+  for (const { dest, stat } of written) {
+    const now = await lstatOrNull(dest);
+    if (
+      !now ||
+      now.dev !== stat.dev ||
+      now.ino !== stat.ino ||
+      now.size !== stat.size ||
+      now.mtimeMs !== stat.mtimeMs
+    ) {
+      return dest;
+    }
+  }
+  return null;
+}
+
+/** Reads until `buffer` is full or the file ends, and returns how much it got. */
+async function fill(file: fs.FileHandle, buffer: Buffer): Promise<number> {
+  let filled = 0;
+  while (filled < buffer.length) {
+    const { bytesRead } = await file.read(buffer, filled, buffer.length - filled, null);
+    if (bytesRead === 0) break;
+    filled += bytesRead;
+  }
+  return filled;
+}
+
+/** Whether two regular files of about `size` bytes hold the same bytes. */
+async function sameBytes(a: string, b: string, size: number): Promise<boolean> {
+  // If either has turned into a link or a fifo since it was looked at, this
+  // neither follows the link nor waits on the fifo.
+  const flags = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK;
+  const first = await fs.open(a, flags);
+  try {
+    const second = await fs.open(b, flags);
+    try {
+      // The flags cover only the last part of a path. A parent folder that has
+      // become a link since it was looked at can make both of these one file.
+      const one = await first.stat();
+      const other = await second.stat();
+      if (one.dev === other.dev && one.ino === other.ino) return false;
+      const length = Math.min(size + 1, 1024 * 1024);
+      const x = Buffer.alloc(length);
+      const y = Buffer.alloc(length);
+      for (;;) {
+        const read = await fill(first, x);
+        if (read !== (await fill(second, y))) return false;
+        if (read === 0) return true;
+        if (!x.subarray(0, read).equals(y.subarray(0, read))) return false;
+      }
+    } finally {
+      await second.close();
+    }
+  } finally {
+    await first.close();
+  }
+}
+
+/**
+ * The first destination path that does not match what is at `src`, or null.
+ * Every source entry has to be there as the same type, a file with the same
+ * bytes and a link with the same target; what only the destination holds does
+ * not count. No link is followed and only regular files are opened. Whatever
+ * cannot be read does not match.
+ */
+async function firstDifference(src: string, dest: string): Promise<string | null> {
+  try {
+    const srcStat = await fs.lstat(src);
+    const destStat = await fs.lstat(dest);
+    if ((srcStat.mode & fsConstants.S_IFMT) !== (destStat.mode & fsConstants.S_IFMT)) return dest;
+    // A link in a parent folder can lead the destination path back to the
+    // source, which would then match itself.
+    if (srcStat.dev === destStat.dev && srcStat.ino === destStat.ino) return dest;
+    if (srcStat.isDirectory()) {
+      for (const name of await fs.readdir(src)) {
+        const found = await firstDifference(path.join(src, name), path.join(dest, name));
+        if (found) return found;
+      }
+    } else if (srcStat.isSymbolicLink()) {
+      const target = await fs.readlink(src, { encoding: 'buffer' });
+      if (!target.equals(await fs.readlink(dest, { encoding: 'buffer' }))) return dest;
+    } else if (srcStat.isFile()) {
+      if (destStat.size !== srcStat.size || !(await sameBytes(src, dest, srcStat.size))) return dest;
+    }
+    // A parent folder can become a link while the entry is being read by path,
+    // and the reads after that are of another entry than the one looked at.
+    const now = await fs.lstat(dest);
+    if (now.dev !== destStat.dev || now.ino !== destStat.ino) return dest;
+    return null;
+  } catch {
+    return dest;
+  }
+}
+
 /**
  * The destination paths that copying `src` to `dest` would replace. A folder
  * that both sides have is merged into, so only what is inside it counts.
@@ -156,6 +257,8 @@ export async function copyFiles(
     // Ensure destination directory exists
     await fs.mkdir(destination, { recursive: true });
 
+    // Only the built-in copy records what it writes; rsync's files aren't checked.
+    const written: WrittenFile[] = [];
     for (const src of sources) {
       // Look again right before writing: the preflight can be out of date.
       const destPath = path.join(destination, path.basename(src));
@@ -174,10 +277,14 @@ export async function copyFiles(
           return { success: false, error: `rsync failed for ${src}` };
         }
       } else {
-        const error = await copyEntryNoFollow(src, destPath, mayReplace);
+        const error = await copyEntryNoFollow(src, destPath, mayReplace, written);
         if (error) return { success: false, error };
       }
     }
+    // Something else may have replaced or rewritten a file since. Say so, and
+    // leave it as it is.
+    const changed = await changedSinceWritten(written);
+    if (changed) return { success: false, error: `${changed} changed after it was copied; check it` };
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message };
@@ -194,13 +301,14 @@ export async function copyFiles(
  * hard link at `dest` is replaced without changing the file's other links.
  * A directory is never replaced by a file or the other way
  * round; that returns an error instead. Anything already there that
- * `mayReplace` does not allow is kept, and is an error too. Returns an error
- * message, or null.
+ * `mayReplace` does not allow is kept, and is an error too. Each regular file
+ * written is added to `written`. Returns an error message, or null.
  */
 async function copyEntryNoFollow(
   src: string,
   dest: string,
-  mayReplace: (p: string) => boolean
+  mayReplace: (p: string) => boolean,
+  written: WrittenFile[]
 ): Promise<string | null> {
   const srcStat = await fs.lstat(src);
   const destStat = await lstatOrNull(dest);
@@ -226,7 +334,7 @@ async function copyEntryNoFollow(
     // Owner-writable while it is filled; a read-only folder gets its mode after.
     if (made) await fs.mkdir(dest, { mode: mode | 0o700 });
     for (const name of await fs.readdir(src)) {
-      const error = await copyEntryNoFollow(path.join(src, name), path.join(dest, name), mayReplace);
+      const error = await copyEntryNoFollow(path.join(src, name), path.join(dest, name), mayReplace, written);
       if (error) return error;
     }
     if (made && (mode & 0o700) !== 0o700) await fs.chmod(dest, mode);
@@ -240,8 +348,12 @@ async function copyEntryNoFollow(
       await fs.copyFile(src, part, fsConstants.COPYFILE_EXCL);
       await fs.utimes(part, srcStat.atime, srcStat.mtime);
       await fs.chmod(part, srcStat.mode & 0o7777);
+      // Read before publishing: a rename or link keeps these, and reading
+      // `dest` later could record someone else's file.
+      let stat = await fs.lstat(part);
       if (destStat || mayReplace(dest)) await fs.rename(part, dest);
-      else await publishNew(part, dest);
+      else stat = (await publishNew(part, dest)) ?? stat;
+      written.push({ dest, stat });
     } catch (err) {
       await fs.unlink(part).catch(() => {});
       throw err;
@@ -252,17 +364,21 @@ async function copyEntryNoFollow(
 
 /**
  * Gives `part` the name `dest` only if nothing has it: link() refuses a taken
- * name, where rename() would replace it.
+ * name, where rename() would replace it. Returns null when `dest` is `part`
+ * under its new name, or the stat of `dest` when it had to be a second copy.
  */
-async function publishNew(part: string, dest: string): Promise<void> {
+async function publishNew(part: string, dest: string): Promise<Stats | null> {
+  let copied: Stats | null = null;
   try {
     await fs.link(part, dest);
   } catch (err: any) {
     if (err?.code === 'EEXIST') throw new Error(`${dest} appeared during the copy; it was not replaced`);
     // A disk without hard links: an exclusive copy refuses a taken name too.
     await fs.copyFile(part, dest, fsConstants.COPYFILE_EXCL);
+    copied = await fs.lstat(dest);
   }
   await fs.unlink(part);
+  return copied;
 }
 
 export async function moveFiles(
@@ -322,6 +438,15 @@ export async function moveFiles(
 
     const copyResult = await copyFiles(sources, destination, { overwrite: false });
     if (!copyResult.success) return copyResult;
+
+    // Nothing is removed until every source has been found at the destination:
+    // the copy checks only part of what it wrote, and nothing rsync wrote.
+    for (const move of moves) {
+      const differs = await firstDifference(move.src, move.destPath);
+      if (differs) {
+        return { success: false, error: `${differs} does not match its source; nothing was removed` };
+      }
+    }
 
     for (const move of moves) {
       if (move.isDirectory) {
